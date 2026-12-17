@@ -41,7 +41,8 @@ jobs:
   benchmark-cuda:
     # Requires self-hosted runner with GPU
     # Or use RunsOn, Namespace, or other GPU runner service
-    if: github.repository == 'neuramorphic/neuratensor' && github.event_name != 'pull_request'
+    # Manual only: there is no GPU runner registered, and a queued job fails the whole run after 24 h.
+    if: github.event_name == 'workflow_dispatch'
     runs-on: [self-hosted, gpu]
     steps:
       - uses: actions/checkout@v4
@@ -73,7 +74,8 @@ jobs:
   publish-results:
     needs: [benchmark-cpu]
     runs-on: ubuntu-latest
-    if: github.ref == 'refs/heads/main'
+    # Manual only: committing results needs write permission, which the default token does not have.
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     steps:
       - uses: actions/checkout@v4
 
