@@ -1,6 +1,8 @@
+<img src="assets/neuramorphic-logo.svg" alt="Neuramorphic" width="44">
+
 # NeuraTensor
 
-Neuromorphic sequence models in pure PyTorch: **leaky integrate-and-fire spiking neurons** feeding a **Mamba-style selective state-space model**, with optional sliding-window attention. Runs wherever PyTorch runs (CPU, CUDA, Apple Silicon), no compiled extensions.
+Neuromorphic sequence models in pure PyTorch: **leaky integrate-and-fire spiking neurons** feeding a **Mamba-style selective state-space model**, with optional sliding-window attention. Runs wherever PyTorch runs (CPU, CUDA, Apple Silicon), no compiled extensions. Developed at [Neuramorphic](https://neuramorphic.ai).
 
 ```bash
 pip install neuratensor
