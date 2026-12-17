@@ -10,8 +10,11 @@ The loop body is a handful of element-wise ops and always runs in float32,
 whatever the input dtype. Under ``torch.no_grad()`` an in-place fast path is
 used that skips autograd bookkeeping entirely.
 
-Gradients flow through the non-differentiable spike via a fast-sigmoid
-surrogate (SuperSpike, Zenke & Ganguli 2018).
+Gradients flow through the non-differentiable spike via a surrogate derivative.
+Two are available; they change the backward pass only, the spikes are the same:
+
+  "fast_sigmoid"  k / (1 + k·|V - θ|)²          (SuperSpike, Zenke & Ganguli 2018)
+  "rectangular"   1 / (2w) for |V - θ| < w, else 0   (Wu et al. 2018)
 """
 
 from __future__ import annotations
@@ -63,8 +66,57 @@ class SurrogateGradient(torch.autograd.Function):
         return grad_membrane, grad_threshold, None
 
 
-def spike_function(membrane: Tensor, threshold: Tensor, slope: float = 10.0) -> Tensor:
+class RectangularSurrogate(torch.autograd.Function):
+    """
+    Rectangular surrogate gradient for spike backpropagation.
+
+    Forward:  S(V) = 1 if V >= threshold else 0   (Heaviside, same as SurrogateGradient)
+    Backward: dS/dV ≈ 1 / (2w) if |V - threshold| < w else 0
+
+    ``w`` is the half-width of the window, in the units of the membrane potential.
+    """
+
+    @staticmethod
+    def forward(
+        ctx: torch.autograd.function.FunctionCtx,
+        membrane: Tensor,
+        threshold: Tensor,
+        width: float,
+    ) -> Tensor:
+        ctx.save_for_backward(membrane, threshold)
+        ctx.width = width
+        return (membrane >= threshold).to(membrane.dtype)
+
+    @staticmethod
+    def backward(
+        ctx: torch.autograd.function.FunctionCtx,
+        grad_output: Tensor,
+    ) -> Tuple[Tensor, Optional[Tensor], None]:
+        membrane, threshold = ctx.saved_tensors
+        w = ctx.width
+        inside = ((membrane - threshold).abs() < w).to(grad_output.dtype)
+        grad_membrane = grad_output * inside / (2.0 * w)
+        grad_threshold = None
+        if ctx.needs_input_grad[1]:
+            grad_threshold = -grad_membrane
+            while grad_threshold.dim() > threshold.dim():
+                grad_threshold = grad_threshold.sum(0)
+        return grad_membrane, grad_threshold, None
+
+
+SURROGATES = ("fast_sigmoid", "rectangular")
+
+
+def spike_function(
+    membrane: Tensor,
+    threshold: Tensor,
+    slope: float = 10.0,
+    surrogate: str = "fast_sigmoid",
+    width: float = 2.5,
+) -> Tensor:
     """Apply spike function with surrogate gradient."""
+    if surrogate == "rectangular":
+        return RectangularSurrogate.apply(membrane, threshold, width)
     return SurrogateGradient.apply(membrane, threshold, slope)
 
 
@@ -76,6 +128,8 @@ def lif_scan(
     beta: Tensor,
     threshold: Tensor,
     slope: float = 10.0,
+    surrogate: str = "fast_sigmoid",
+    width: float = 2.5,
 ) -> Tuple[Tensor, Tensor]:
     """
     Run LIF dynamics over a sequence::
@@ -89,7 +143,9 @@ def lif_scan(
         membrane:  [B, N]    initial membrane potential
         beta:      [N]       decay constants in (0, 1)
         threshold: [N]       spike thresholds
-        slope:     surrogate gradient sharpness
+        slope:     sharpness of the fast-sigmoid surrogate
+        surrogate: "fast_sigmoid" or "rectangular" (backward pass only)
+        width:     half-width of the rectangular surrogate
 
     Returns:
         spikes:   [B, T, N] binary spike train (float32)
@@ -120,10 +176,30 @@ def lif_scan(
     mem = membrane
     for t in range(T):
         mem = beta * mem + x[:, t]
-        spk = spike_function(mem, threshold, slope)
+        spk = spike_function(mem, threshold, slope, surrogate, width)
         mem = mem - threshold * spk.detach()
         out.append(spk)
     return torch.stack(out, dim=1), mem
+
+
+def _initial_decay_logits(beta_init: float, size: int, beta_init_high: Optional[float] = None) -> Tensor:
+    """
+    Initial membrane decays of a layer in logit space, shape [size].
+
+    With ``beta_init_high`` unset every neuron starts at ``beta_init``. With it set, the
+    decays are spread evenly from ``beta_init`` to ``beta_init_high`` across the neurons,
+    so that a layer starts with a range of membrane time constants.
+    """
+    if not 0.0 < beta_init < 1.0:
+        raise ValueError(f"beta_init must be in (0, 1), got {beta_init}")
+    if beta_init_high is None:
+        return torch.full((size,), math.log(beta_init / (1.0 - beta_init)))
+    if not beta_init <= beta_init_high < 1.0:
+        raise ValueError(
+            f"beta_init_high must satisfy beta_init <= beta_init_high < 1, got {beta_init_high} (beta_init={beta_init})"
+        )
+    beta = torch.linspace(float(beta_init), float(beta_init_high), size, dtype=torch.float64)
+    return torch.log(beta / (1.0 - beta)).float()
 
 
 def _warn_chunked() -> None:
@@ -150,7 +226,11 @@ class LIFLayer(nn.Module):
     beta_init       : initial membrane decay (0 < β < 1)
     threshold       : spike threshold
     learn_beta      : make β a learnable parameter
-    surrogate_slope : sharpness of surrogate gradient
+    surrogate_slope : sharpness of the fast-sigmoid surrogate gradient
+    surrogate       : "fast_sigmoid" (default) or "rectangular"
+    surrogate_width : half-width of the rectangular surrogate
+    beta_init_high  : if set, the initial decays are spread evenly from beta_init
+                      to beta_init_high across the neurons of the layer
     dropout         : spike dropout probability (training regularisation)
     use_chunked     : deprecated, ignored
     chunk_size      : deprecated, ignored
@@ -168,22 +248,29 @@ class LIFLayer(nn.Module):
         dropout: float = 0.0,
         use_chunked: bool = False,
         chunk_size: int = 64,
+        surrogate: str = "fast_sigmoid",
+        surrogate_width: float = 2.5,
+        beta_init_high: Optional[float] = None,
         multi_threshold: bool = False,
     ) -> None:
         super().__init__()
-        if not 0.0 < beta_init < 1.0:
-            raise ValueError(f"beta_init must be in (0, 1), got {beta_init}")
+        beta_logit = _initial_decay_logits(beta_init, size, beta_init_high)
         if use_chunked:
             _warn_chunked()
+        if surrogate not in SURROGATES:
+            raise ValueError(f"surrogate must be one of {SURROGATES}, got {surrogate!r}")
+        if surrogate_width <= 0.0:
+            raise ValueError(f"surrogate_width must be positive, got {surrogate_width}")
         self.size = size
         self.surrogate_slope = surrogate_slope
+        self.surrogate = surrogate
+        self.surrogate_width = surrogate_width
 
         # β in logit space so sigmoid keeps it in (0, 1)
-        beta_logit = math.log(beta_init / (1.0 - beta_init))
         if learn_beta:
-            self.beta_logit = nn.Parameter(torch.full((size,), beta_logit))
+            self.beta_logit = nn.Parameter(beta_logit)
         else:
-            self.register_buffer("beta_logit", torch.full((size,), beta_logit))
+            self.register_buffer("beta_logit", beta_logit)
 
         # θ — per-neuron threshold (not learnable here; see AdaptiveLIFLayer)
         if multi_threshold:
@@ -250,20 +337,27 @@ class AdaptiveLIFLayer(nn.Module):
         dropout: float = 0.0,
         use_chunked: bool = False,
         chunk_size: int = 64,
+        surrogate: str = "fast_sigmoid",
+        surrogate_width: float = 2.5,
+        beta_init_high: Optional[float] = None,
     ) -> None:
         super().__init__()
-        if not 0.0 < beta_init < 1.0:
-            raise ValueError(f"beta_init must be in (0, 1), got {beta_init}")
+        beta_logit = _initial_decay_logits(beta_init, size, beta_init_high)
         if use_chunked:
             _warn_chunked()
+        if surrogate not in SURROGATES:
+            raise ValueError(f"surrogate must be one of {SURROGATES}, got {surrogate!r}")
+        if surrogate_width <= 0.0:
+            raise ValueError(f"surrogate_width must be positive, got {surrogate_width}")
         self.size = size
         self.surrogate_slope = surrogate_slope
+        self.surrogate = surrogate
+        self.surrogate_width = surrogate_width
 
-        beta_logit = math.log(beta_init / (1.0 - beta_init))
         if learn_beta:
-            self.beta_logit = nn.Parameter(torch.full((size,), beta_logit))
+            self.beta_logit = nn.Parameter(beta_logit)
         else:
-            self.register_buffer("beta_logit", torch.full((size,), beta_logit))
+            self.register_buffer("beta_logit", beta_logit)
 
         # θ — learnable, parameterised via inverse-softplus so softplus(raw) = init
         raw_init = math.log(math.expm1(threshold_init))
@@ -303,7 +397,10 @@ def _lif_forward(
     else:
         membrane = membrane.to(device=x.device)
 
-    spikes, membrane = lif_scan(x, membrane, beta, threshold, layer.surrogate_slope)
+    spikes, membrane = lif_scan(
+        x, membrane, beta, threshold, layer.surrogate_slope,
+        getattr(layer, "surrogate", "fast_sigmoid"), getattr(layer, "surrogate_width", 2.5),
+    )
     spikes = spikes.to(x.dtype)
 
     if layer.drop is not None and layer.training:

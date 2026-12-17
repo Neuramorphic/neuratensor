@@ -55,7 +55,7 @@ tokens → Embedding → N × FusedSpikeBlock → RMSNorm → LM head (tied)
                                   optional sliding-window attention after every attn_every-th block
 ```
 
-* **LIF neurons**: membrane `V ← β·V + I`, binary spike at `V ≥ θ`, soft reset. β learned per neuron; fast-sigmoid surrogate gradient. The scan runs in float32 whatever the model dtype.
+* **LIF neurons**: membrane `V ← β·V + I`, binary spike at `V ≥ θ`, soft reset. β learned per neuron; fast-sigmoid surrogate gradient by default (see [Training the spiking layer](#training-the-spiking-layer)). The scan runs in float32 whatever the model dtype.
 * **Selective SSM**: input-dependent `B, C, Δ`; HiPPO-style diagonal `A`; zero-order-hold discretisation. Solved with an exact chunked parallel-prefix scan (stable for any Δ) and activation checkpointing during training.
 * **Attention**: causal sliding window with RoPE and a KV cache bounded by the window.
 * **Exact streaming**: feeding tokens one at a time (or in any split) reproduces the full forward pass to ~1e-6. Every component, including attention, carries state. This is covered by tests.
@@ -97,6 +97,37 @@ Measured on one Apple-silicon laptop, CPU, float32, batch 1, median of several r
 | `pico` train step (fwd+bwd, 4×256) | 1139 ms | 451 ms |
 
 Larger models and longer sequences benefit most (`small` is about 2× faster); `nano` at T=512 is roughly on par (within run-to-run noise on this machine). The LIF recurrence is inherently sequential, so throughput is bounded by a Python loop over time. A fused CUDA/Triton kernel is the obvious next step and is not implemented.
+
+---
+
+## Training the spiking layer
+
+New in 4.4.0. Two options change how the LIF neurons are trained. The forward pass, the binary spikes and the parameter count stay the same, and both options are off by default, so existing code and checkpoints behave exactly as in 4.3.0.
+
+```python
+model = NeuraTensor.from_preset(
+    "pico", vocab_size=256,
+    surrogate="rectangular", surrogate_width=2.5,   # wider surrogate gradient
+    beta_init=0.05, beta_init_high=0.95,            # initial decays spread across each layer
+)
+```
+
+* `surrogate`: `"fast_sigmoid"` (default, sharpness `surrogate_slope=10`) or `"rectangular"`, whose derivative is `1/(2w)` for `|V − θ| < w` with `w = surrogate_width`. The default fast sigmoid is narrow: neurons whose membrane potential is far from the threshold receive almost no gradient.
+* `beta_init_high`: when set, the initial decays of the neurons in each layer go linearly from `beta_init` to `beta_init_high`, instead of every neuron starting at `beta_init`.
+
+Measured on byte-level language modelling with the `pico` shape (414,436 parameters with a 256-byte vocabulary), 2,000 training steps, one training recipe, five seeds. Test loss in bits per byte, lower is better:
+
+| | Tiny Shakespeare | enwik8 slice (1.1 MB) |
+|---|---|---|
+| 4.3.0 defaults | 2.650 ± 0.034 | 2.807 ± 0.021 |
+| rectangular surrogate | 2.446 ± 0.012 | 2.557 ± 0.011 |
+| rectangular surrogate + spread decays | 2.393 ± 0.012 | 2.482 ± 0.006 |
+| same block with the spikes replaced by SiLU | 2.358 ± 0.013 | 2.420 ± 0.017 |
+| Transformer of the same size | 2.474 ± 0.064 | 2.618 ± 0.028 |
+
+How to read this: the models are small and trained briefly, the settings were chosen on Tiny Shakespeare (the enwik8 slice was only used to check them), and the same block without spikes is still better on both corpora. It says the 4.3.0 defaults held the spiking layer back; it says nothing about larger models.
+
+The defaults are unchanged so that results stay reproducible across versions. Checkpoints trained with these options also load in 4.3.0, because the options only matter during training.
 
 ---
 
@@ -180,7 +211,7 @@ Source: [`neuratensor/telemetry.py`](neuratensor/telemetry.py).
 ## What this is not
 
 * Not a pretrained language model: no weights are distributed, and `from_pretrained` only loads what you point it at.
-* No claim of accuracy parity with Transformers or Mamba. A small, reproducible check in the test suite shows the SSM can learn a long-range copy task (the v4.0.4 build could not), nothing more.
+* No general claim of accuracy parity with Transformers or Mamba. The only comparison is the small byte-level study under [Training the spiking layer](#training-the-spiking-layer), and a check in the test suite that the SSM can learn a long-range copy task (the v4.0.4 build could not).
 * No energy-efficiency or hardware-speedup claims.
 
 ## Development

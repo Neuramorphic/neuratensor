@@ -39,7 +39,7 @@ Training::
 """
 
 
-__version__ = "4.3.0"
+__version__ = "4.4.0"
 __author__ = "Neuramorphic, Inc."
 __email__ = "info@neuramorphic.ai"
 __license__ = "Apache-2.0"

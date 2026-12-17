@@ -2,6 +2,27 @@
 
 All notable changes to NeuraTensor are documented here.
 
+## [4.4.0] - 2026-12-17
+
+Two training options for the spiking layer. Defaults are unchanged: with the default configuration,
+initialisation, logits and gradients are identical to 4.3.0.
+
+### Added
+- `ModelConfig.surrogate` (`"fast_sigmoid"` or `"rectangular"`), `surrogate_slope` and
+  `surrogate_width`, passed through to `LIFLayer` and `AdaptiveLIFLayer`. The rectangular surrogate
+  has derivative `1/(2w)` for `|V - threshold| < w`. The surrogate only acts in the backward pass.
+- `ModelConfig.beta_init_high`: when set, the initial decays of the neurons in each layer are spread
+  linearly from `beta_init` to `beta_init_high`.
+- README section "Training the spiking layer" with the measurements behind these options: on
+  byte-level language modelling with the `pico` shape, the rectangular surrogate with decays spread
+  from 0.05 to 0.95 lowers the test loss from 2.650 to 2.393 bits per byte on Tiny Shakespeare and
+  from 2.807 to 2.482 on a slice of enwik8 (five seeds each).
+- Tests for the new options (`tests/test_training_options.py`).
+
+### Compatibility
+- Checkpoints and `config.json` files written by 4.3.0 load unchanged. Checkpoints trained with the
+  new options load in 4.3.0 for inference.
+
 ## [4.3.0] - 2026-10-30
 
 A correctness release. A review of 4.0.4 found that several documented features were

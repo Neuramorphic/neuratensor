@@ -52,10 +52,16 @@ class ModelConfig:
     d_state: int = 16
     expand: int = 2
     beta_init: float = 0.9
+    beta_init_high: Optional[float] = None   # if set, initial decays are spread from beta_init to this value
     learn_beta: bool = True
     dropout: float = 0.0
     tie_weights: bool = True
     max_seq_len: int = 2048
+
+    # Surrogate gradient of the spiking neurons (training only; the spikes do not depend on it)
+    surrogate: str = "fast_sigmoid"      # "fast_sigmoid" | "rectangular"
+    surrogate_slope: float = 10.0        # sharpness of the fast sigmoid
+    surrogate_width: float = 2.5         # half-width of the rectangular window
 
     # Hybrid attention
     attn_every: int = 0
@@ -72,6 +78,17 @@ class ModelConfig:
                 raise ValueError(f"ModelConfig.{name} must be a positive int, got {value!r}")
         if not 0.0 < self.beta_init < 1.0:
             raise ValueError(f"ModelConfig.beta_init must be in (0, 1), got {self.beta_init}")
+        if self.beta_init_high is not None and not self.beta_init <= self.beta_init_high < 1.0:
+            raise ValueError(
+                "ModelConfig.beta_init_high must satisfy beta_init <= beta_init_high < 1, "
+                f"got {self.beta_init_high} (beta_init={self.beta_init})"
+            )
+        if self.surrogate not in ("fast_sigmoid", "rectangular"):
+            raise ValueError(
+                f"ModelConfig.surrogate must be 'fast_sigmoid' or 'rectangular', got {self.surrogate!r}"
+            )
+        if self.surrogate_slope <= 0.0 or self.surrogate_width <= 0.0:
+            raise ValueError("ModelConfig.surrogate_slope and surrogate_width must be positive")
         if not 0.0 <= self.dropout < 1.0:
             raise ValueError(f"ModelConfig.dropout must be in [0, 1), got {self.dropout}")
         if self.attn_every > 0:
@@ -157,6 +174,10 @@ class NeuraTensorModel(nn.Module):
                     beta_init=config.beta_init,
                     learn_beta=config.learn_beta,
                     dropout=config.dropout,
+                    surrogate=config.surrogate,
+                    surrogate_slope=config.surrogate_slope,
+                    surrogate_width=config.surrogate_width,
+                    beta_init_high=config.beta_init_high,
                 )
             )
             if config.attn_every > 0 and (i + 1) % config.attn_every == 0:

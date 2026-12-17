@@ -1,14 +1,14 @@
 # ─────────────────────────────────────────────────────────
-#  NeuraTensor v3 — AWS ECS / EKS production image
+#  NeuraTensor — inference server image
 #
 #  Build:
-#    docker build -t neuratensor:3.0.0 .
+#    docker build -t neuratensor .
 #
 #  Run (CPU):
-#    docker run -p 8080:8080 -e NEURATENSOR_PRESET=small neuratensor:3.0.0
+#    docker run -p 8080:8080 -e NEURATENSOR_PRESET=small neuratensor
 #
 #  Run (GPU):
-#    docker run --gpus all -p 8080:8080 -e NEURATENSOR_PRESET=medium neuratensor:3.0.0
+#    docker run --gpus all -p 8080:8080 -e NEURATENSOR_PRESET=medium neuratensor
 # ─────────────────────────────────────────────────────────
 
 # Stage 1: builder
@@ -19,7 +19,7 @@ WORKDIR /build
 # Install build deps
 RUN pip install --no-cache-dir build wheel
 
-COPY pyproject.toml .
+COPY pyproject.toml README.md LICENSE MANIFEST.in ./
 COPY neuratensor/ neuratensor/
 
 RUN python -m build --wheel --outdir /dist
@@ -28,10 +28,9 @@ RUN python -m build --wheel --outdir /dist
 # Stage 2: runtime (CPU)
 FROM python:3.11-slim AS runtime
 
-LABEL org.opencontainers.image.title="NeuraTensor v3"
-LABEL org.opencontainers.image.description="Neuromorphic SNN-SSM inference API"
+LABEL org.opencontainers.image.title="NeuraTensor"
+LABEL org.opencontainers.image.description="NeuraTensor inference server"
 LABEL org.opencontainers.image.vendor="Neuramorphic, Inc."
-LABEL org.opencontainers.image.version="3.0.0"
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \

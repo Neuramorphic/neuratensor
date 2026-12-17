@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "neuratensor"
-version = "4.3.0"
+version = "4.4.0"
 description = "Neuromorphic sequence models in pure PyTorch — spiking neurons + selective state-space model, exact streaming inference, CPU/CUDA/MPS"
 readme = "README.md"
 license = { text = "Apache-2.0" }

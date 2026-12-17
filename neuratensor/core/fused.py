@@ -69,6 +69,10 @@ class FusedSpikeBlock(nn.Module):
         beta_init:     initial LIF membrane decay
         learn_beta:    make β learnable
         dropout:       spike dropout (training only)
+        surrogate:     surrogate gradient of the neurons, "fast_sigmoid" or "rectangular"
+        surrogate_slope: sharpness of the fast-sigmoid surrogate
+        surrogate_width: half-width of the rectangular surrogate
+        beta_init_high: if set, initial decays are spread from beta_init to this value
     """
 
     def __init__(
@@ -79,6 +83,10 @@ class FusedSpikeBlock(nn.Module):
         beta_init: float = 0.9,
         learn_beta: bool = True,
         dropout: float = 0.0,
+        surrogate: str = "fast_sigmoid",
+        surrogate_slope: float = 10.0,
+        surrogate_width: float = 2.5,
+        beta_init_high: Optional[float] = None,
     ) -> None:
         super().__init__()
         self.d_model = d_model
@@ -94,6 +102,10 @@ class FusedSpikeBlock(nn.Module):
             beta_init=beta_init,
             learn_beta=learn_beta,
             dropout=dropout,
+            surrogate=surrogate,
+            surrogate_slope=surrogate_slope,
+            surrogate_width=surrogate_width,
+            beta_init_high=beta_init_high,
         )
 
         self.ssm = SelectiveSSMLayer(
