@@ -1,6 +1,72 @@
 # Changelog
 
-All notable changes to NeuraTensor will be documented in this file.
+All notable changes to NeuraTensor are documented here.
+
+## [4.3.0] - 2026-10-30
+
+A correctness release. A review of 4.0.4 found that several documented features were
+broken or never active; all of them are fixed and covered by regression tests. 4.1.0 and 4.2.0
+were never published to PyPI.
+
+### Fixed
+- **SSM timescale initialisation.** The inverse-softplus was wrong, so Δ started at ~1e-8 instead of
+  the documented 0.001-0.1 and the SSM carried almost no memory. A long-range copy task that 4.0.4
+  could not learn (loss 2.59 vs 2.77 chance after 250 steps) now trains (1.83) and keeps improving.
+- **Attention had no KV cache.** With hybrid presets (`nano` and larger), token-by-token generation
+  attended only to the current token and used wrong RoPE positions; streaming matched the full
+  forward pass for only ~3% of tokens. Streaming now matches to ~1e-6 for every preset.
+- **"Sparse" output projection removed.** It never triggered in practice (100% of positions had at
+  least one spike) and, when forced, zeroed rows the dense layer would have filled.
+- **Spike regularisation did nothing.** The penalty was a Python float with no gradient. It is now a
+  differentiable tensor (`metrics["spike_rate_tensor"]`).
+- **Chunked LIF scan** (which had NaN problems) is removed; `use_chunked=True` now emits a
+  `DeprecationWarning` and is ignored. The sequential scan has an in-place `no_grad` fast path.
+- `AdaptiveLIFLayer`: threshold gradient now has the correct shape; inverse-softplus is exact.
+- Inputs longer than `max_seq_len` were silently truncated, so logits had fewer positions than the
+  input. They are now processed in full, with a one-time warning.
+- `generate`: `temperature=0` is greedy, stop tokens work per row (finished rows are padded),
+  repetition penalty is vectorised, `seed`/`generator` give reproducible sampling.
+- `n_params_estimate()` is now exact and matches `count_parameters()`.
+- RMSNorm is a single implementation with `nn.RMSNorm`-compatible state dicts on every torch version.
+- RoPE tables are built in float32 and survive `.to(bfloat16)`.
+- Trainer: `train_data` may be a path; `Trainer.load_checkpoint` no longer uses `weights_only=False`.
+- Server: model calls run in a worker thread, input is validated (422 instead of 500), the error
+  counter works, version strings come from the package.
+
+### Added
+- `save_pretrained` / `from_pretrained` (`config.json` + `model.safetensors`; Hugging Face Hub with
+  `neuratensor[hub]`), `NeuraTensorModel.from_preset(name, **overrides)`, `InferenceEngine.stream`,
+  `ModelConfig.to_dict/from_dict` and config validation, `AttentionCache`, `RMSNorm`,
+  `selective_scan` / `selective_scan_reference`, `neuratensor telemetry` command, optional
+  `NEURATENSOR_API_KEY` bearer auth for the server, p50 and tokens/s in `benchmark`.
+- SSM scan is an exact chunked parallel-prefix scan with activation checkpointing in training.
+- 100+ tests (scan vs reference, streaming equality, malicious-pickle rejection, telemetry rules,
+  server, CLI); CI on Python 3.9-3.12, Linux and macOS.
+
+### Changed
+- **Telemetry:** nothing is sent on `import`; off by default in CI and with `DO_NOT_TRACK=1`;
+  one-time stderr notice; `neuratensor telemetry disable`. Still on by default otherwise.
+- `InferenceEngine.from_pretrained` loads local directories, `.pt` files or Hub repos. The old
+  `models.neuramorphic.ai` download URL never resolved and is gone.
+- `InferenceEngine.save` stores the config as a plain dict (loadable with `weights_only=True`).
+- `neuratensor serve` binds to `127.0.0.1` by default.
+- Dependencies: `torch>=2.1`, `safetensors`; `numpy` (unused) and `httpx` (tests only) removed from
+  runtime requirements. Development status is now Beta.
+- Block metrics `spike_rate` / `mean_beta` are 0-dim tensors (the model-level `metrics["spike_rate"]`
+  is still a float).
+- Removed the unsubstantiated `SpikeMeter.estimated_energy_saving_pct`.
+
+### Compatibility
+- Checkpoints from 4.0.x load (LayerNorm biases from the old torch fallback are dropped with a
+  warning), but the SSM and attention behaviour they were trained with was the buggy one: retrain
+  or fine-tune before relying on them. Legacy `.pt` files embedding `ModelConfig` need torch >= 2.4
+  to load safely.
+
+### Known limitations
+- Sparsity gives no inference speedup; the LIF recurrence is a Python loop over time.
+- Speed on one Apple-silicon CPU (README table): `small` ~2x faster, training step ~2.5x faster,
+  `nano` at T=512 about on par (111 ms vs 99 ms). Other hardware will differ.
+- Tested on PyTorch 2.8 only.
 
 ## [4.0.4] - 2026-10-29
 
@@ -16,7 +82,7 @@ The chunked scan's reset propagation accumulates floating-point error in bfloat1
 
 **Impact:** Models trained or run with v4.0.0-4.0.3 using the default chunked scan may have incorrect dynamics. Re-train or re-run with v4.0.4+ for correct results.
 
-## [4.1.0] - 2026-10-29 [UNPUBLISHED]
+## [4.1.0] - never released
 
 ### Added
 - **🔐 Trusted Publishing with GitHub Actions**: First release published via OIDC authentication with cryptographic provenance attestation. No more manual API tokens — every release is now verifiable from source to package.

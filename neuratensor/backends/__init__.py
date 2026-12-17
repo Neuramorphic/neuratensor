@@ -1,3 +1,3 @@
-from .detect import detect_backend, BackendInfo
+from .detect import BackendInfo, detect_backend
 
 __all__ = ["detect_backend", "BackendInfo"]

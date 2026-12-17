@@ -1,32 +1,46 @@
 """
-NeuraTensorModel v4 — autoregressive language model built from FusedSpikeBlocks.
+NeuraTensorModel — autoregressive language model built from FusedSpikeBlocks.
 
 Architecture:
     TokenEmbedding(vocab, d_model)
     ──► N × FusedSpikeBlock(d_model, d_state, expand)
-    ──► [Optional: SlidingWindowAttention every attn_every layers]
+    ──► [Optional: SlidingWindowAttention after every attn_every-th block]
     ──► RMSNorm(d_model)
     ──► Linear(d_model, vocab)   [weight-tied to embedding]
 
-v4 changes:
-  • Rotary position embeddings (RoPE) applied in attention layers
-  • Optional sliding-window attention blocks for long-range retrieval
-  • Improved weight initialization
-  • Configurable attention layer placement
+Every component carries streaming state (LIF membrane, SSM state, attention
+KV cache), so feeding a sequence token by token gives the same logits as one
+full forward pass.
 """
 
 from __future__ import annotations
 
-import math
-from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+import dataclasses
+import warnings
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple, Union
 
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 from torch import Tensor
 
-from .fused import FusedSpikeBlock, BlockState
+from .attention import AttentionCache, RotaryEmbedding, SlidingWindowAttention, apply_rotary
+from .fused import BlockState, FusedSpikeBlock
+from .norm import RMSNorm
+
+__all__ = [
+    "ModelConfig",
+    "NeuraTensorModel",
+    "NeuraTensor",
+    "SlidingWindowAttention",
+    "RotaryEmbedding",
+    "AttentionCache",
+    "apply_rotary",
+]
+
+# Keys written by save_pretrained that are not config fields
+_CONFIG_METADATA_KEYS = {"model_type", "neuratensor_version", "architectures"}
 
 
 @dataclass
@@ -51,6 +65,25 @@ class ModelConfig:
     # Metadata
     model_name: str = "custom"
 
+    def __post_init__(self) -> None:
+        for name in ("vocab_size", "d_model", "n_layers", "d_state", "expand", "max_seq_len"):
+            value = getattr(self, name)
+            if not isinstance(value, int) or value < 1:
+                raise ValueError(f"ModelConfig.{name} must be a positive int, got {value!r}")
+        if not 0.0 < self.beta_init < 1.0:
+            raise ValueError(f"ModelConfig.beta_init must be in (0, 1), got {self.beta_init}")
+        if not 0.0 <= self.dropout < 1.0:
+            raise ValueError(f"ModelConfig.dropout must be in [0, 1), got {self.dropout}")
+        if self.attn_every > 0:
+            if self.d_model % self.attn_heads:
+                raise ValueError(
+                    f"d_model={self.d_model} must be divisible by attn_heads={self.attn_heads}"
+                )
+            if (self.d_model // self.attn_heads) % 2:
+                raise ValueError("attention head_dim (d_model / attn_heads) must be even for RoPE")
+            if self.attn_window < 1:
+                raise ValueError(f"attn_window must be >= 1, got {self.attn_window}")
+
     @property
     def n_attn_layers(self) -> int:
         if self.attn_every <= 0:
@@ -58,144 +91,60 @@ class ModelConfig:
         return self.n_layers // self.attn_every
 
     def n_params_estimate(self) -> int:
-        """Rough parameter count estimate."""
-        emb = self.vocab_size * self.d_model
-        d_inner = self.d_model * self.expand
+        """Exact parameter count (tied weights counted once), without building the model."""
+        d, n, V = self.d_model, self.d_state, self.vocab_size
+        di = d * self.expand
 
         per_spike_block = (
-            self.d_model * 2                             # RMSNorm
-            + self.d_model * d_inner * 2 * 2             # in_proj (2× for gate), out_proj
-            + d_inner                                    # snn beta_logit
-            + d_inner * self.d_state * 2                 # ssm B_proj, C_proj
-            + d_inner * d_inner + d_inner                # ssm dt_proj (weight + bias)
-            + d_inner * self.d_state                     # ssm log_A
-            + d_inner                                    # ssm D
-            + 1                                          # out_scale
+            d                                  # RMSNorm
+            + d * 2 * di                       # in_proj (main + gate)
+            + di * d                           # out_proj
+            + (di if self.learn_beta else 0)   # LIF beta_logit
+            + 2 * di * n                       # SSM B_proj, C_proj
+            + di * di + di                     # SSM dt_proj (weight + bias)
+            + di * n                           # SSM log_A
+            + di                               # SSM D
+            + 1                                # out_scale
         )
+        per_attn = d + 4 * d * d               # norm + qkv + o_proj
 
-        per_attn = (
-            self.d_model * 2                             # norm
-            + self.d_model * self.d_model * 4            # q, k, v, o projections
-        ) if self.attn_every > 0 else 0
-
-        n_spike = self.n_layers
-        n_attn = self.n_attn_layers
-
-        head = 0 if self.tie_weights else self.vocab_size * self.d_model
-        return emb + n_spike * per_spike_block + n_attn * per_attn + head
-
-
-class RotaryEmbedding(nn.Module):
-    """Rotary Position Embedding (RoPE)."""
-
-    def __init__(self, dim: int, max_seq_len: int = 8192, base: float = 10000.0) -> None:
-        super().__init__()
-        inv_freq = 1.0 / (base ** (torch.arange(0, dim, 2, dtype=torch.float32) / dim))
-        self.register_buffer("inv_freq", inv_freq, persistent=False)
-        self._max_cached = 0
-        self.register_buffer("cos_cached", torch.empty(0), persistent=False)
-        self.register_buffer("sin_cached", torch.empty(0), persistent=False)
-
-    def _build_cache(self, seq_len: int, device: torch.device, dtype: torch.dtype) -> None:
-        if seq_len <= self._max_cached:
-            return
-        self._max_cached = seq_len
-        t = torch.arange(seq_len, device=device, dtype=torch.float32)
-        freqs = torch.outer(t, self.inv_freq.to(device))
-        emb = torch.cat([freqs, freqs], dim=-1)
-        self.cos_cached = emb.cos().to(dtype)
-        self.sin_cached = emb.sin().to(dtype)
-
-    def forward(self, x: Tensor, offset: int = 0) -> Tuple[Tensor, Tensor]:
-        """Returns (cos, sin) for positions [offset, offset + T)."""
-        T = x.shape[-2]
-        self._build_cache(offset + T, x.device, x.dtype)
+        head = 0 if self.tie_weights else V * d
         return (
-            self.cos_cached[offset:offset + T],
-            self.sin_cached[offset:offset + T],
+            V * d
+            + self.n_layers * per_spike_block
+            + self.n_attn_layers * per_attn
+            + d                                # final RMSNorm
+            + head
         )
 
+    def to_dict(self) -> Dict[str, Any]:
+        return dataclasses.asdict(self)
 
-def _rotate_half(x: Tensor) -> Tensor:
-    x1, x2 = x.chunk(2, dim=-1)
-    return torch.cat([-x2, x1], dim=-1)
-
-
-def apply_rotary(x: Tensor, cos: Tensor, sin: Tensor) -> Tensor:
-    """Apply RoPE to x: [B, n_heads, T, head_dim]."""
-    return x * cos + _rotate_half(x) * sin
-
-
-class SlidingWindowAttention(nn.Module):
-    """Multi-head attention with sliding window for bounded memory.
-
-    Used every `attn_every` layers for long-range retrieval that pure SSM cannot do.
-    Window size bounds the O(T·W) cost instead of O(T²).
-    """
-
-    def __init__(self, d_model: int, n_heads: int = 4, window: int = 256, max_seq_len: int = 8192) -> None:
-        super().__init__()
-        self.d_model = d_model
-        self.n_heads = n_heads
-        self.head_dim = d_model // n_heads
-        self.window = window
-
-        self.norm = nn.RMSNorm(d_model) if hasattr(nn, "RMSNorm") else nn.LayerNorm(d_model)
-        self.qkv = nn.Linear(d_model, d_model * 3, bias=False)
-        self.o_proj = nn.Linear(d_model, d_model, bias=False)
-        self.rope = RotaryEmbedding(self.head_dim, max_seq_len=max_seq_len)
-
-    def forward(self, x: Tensor) -> Tensor:
-        """
-        Args:
-            x: [B, T, d_model]
-        Returns:
-            [B, T, d_model]
-        """
-        B, T, _ = x.shape
-        residual = x
-        x = self.norm(x)
-
-        qkv = self.qkv(x).reshape(B, T, 3, self.n_heads, self.head_dim)
-        q, k, v = qkv.unbind(dim=2)  # each [B, T, n_heads, head_dim]
-        q = q.transpose(1, 2)  # [B, n_heads, T, head_dim]
-        k = k.transpose(1, 2)
-        v = v.transpose(1, 2)
-
-        cos, sin = self.rope(q)
-        q = apply_rotary(q, cos, sin)
-        k = apply_rotary(k, cos, sin)
-
-        # Sliding window: use causal mask with window limit
-        if T <= self.window:
-            attn_out = F.scaled_dot_product_attention(q, k, v, is_causal=True)
-        else:
-            # Build sliding window causal mask
-            mask = torch.ones(T, T, dtype=torch.bool, device=x.device).tril()
-            mask = mask & (torch.arange(T, device=x.device).unsqueeze(0)
-                          - torch.arange(T, device=x.device).unsqueeze(1)).abs().le(self.window)
-            mask = mask.unsqueeze(0).unsqueeze(0)  # [1, 1, T, T]
-            attn_out = F.scaled_dot_product_attention(q, k, v, attn_mask=mask)
-
-        attn_out = attn_out.transpose(1, 2).reshape(B, T, self.d_model)
-        return self.o_proj(attn_out) + residual
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "ModelConfig":
+        """Build a config, ignoring metadata keys and warning about unknown ones."""
+        names = {f.name for f in dataclasses.fields(cls)}
+        unknown = set(data) - names - _CONFIG_METADATA_KEYS
+        if unknown:
+            warnings.warn(f"Ignoring unknown ModelConfig keys: {sorted(unknown)}", stacklevel=2)
+        return cls(**{k: v for k, v in data.items() if k in names})
 
 
 class NeuraTensorModel(nn.Module):
     """
-    NeuraTensor v4 — neuromorphic language model.
+    NeuraTensor — neuromorphic language model.
 
     Hybrid architecture: FusedSpikeBlocks (SNN→SSM) with optional
-    sliding-window attention every K layers for long-range retrieval.
+    sliding-window attention after every ``attn_every``-th block.
     """
 
     def __init__(self, config: ModelConfig) -> None:
         super().__init__()
         self.config = config
+        self._warned_seq_len = False
 
         self.embedding = nn.Embedding(config.vocab_size, config.d_model)
 
-        # Build layer stack: SpikeBlocks with optional attention interleaved
         self.blocks = nn.ModuleList()
         self.attn_layers = nn.ModuleDict()
 
@@ -210,7 +159,6 @@ class NeuraTensorModel(nn.Module):
                     dropout=config.dropout,
                 )
             )
-            # Insert attention after every attn_every blocks
             if config.attn_every > 0 and (i + 1) % config.attn_every == 0:
                 self.attn_layers[str(i)] = SlidingWindowAttention(
                     d_model=config.d_model,
@@ -219,8 +167,7 @@ class NeuraTensorModel(nn.Module):
                     max_seq_len=config.max_seq_len,
                 )
 
-        self.norm = nn.RMSNorm(config.d_model) if hasattr(nn, "RMSNorm") else nn.LayerNorm(config.d_model)
-
+        self.norm = RMSNorm(config.d_model)
         self.lm_head = nn.Linear(config.d_model, config.vocab_size, bias=False)
 
         if config.tie_weights:
@@ -237,59 +184,109 @@ class NeuraTensorModel(nn.Module):
             nn.init.xavier_uniform_(attn.qkv.weight)
             nn.init.xavier_uniform_(attn.o_proj.weight)
 
+    # ------------------------------------------------------------------ #
+    #  Construction & persistence                                          #
+    # ------------------------------------------------------------------ #
+
+    @classmethod
+    def from_preset(cls, name: str, **overrides: Any) -> "NeuraTensorModel":
+        """Randomly initialised model from a named preset, e.g. ``"small"``.
+
+        Keyword overrides replace preset fields: ``from_preset("nano", vocab_size=256)``.
+        """
+        from neuratensor.config.presets import get_preset
+        config = get_preset(name)
+        if overrides:
+            config = dataclasses.replace(config, **overrides)
+        return cls(config)
+
+    def save_pretrained(self, save_directory: Union[str, Path]) -> Path:
+        """Write ``config.json`` + ``model.safetensors`` to a directory."""
+        from neuratensor.serialization import save_pretrained
+        return save_pretrained(self, save_directory)
+
+    @classmethod
+    def from_pretrained(
+        cls,
+        name_or_path: Union[str, Path],
+        *,
+        map_location: Union[str, torch.device] = "cpu",
+        revision: Optional[str] = None,
+        cache_dir: Optional[str] = None,
+    ) -> "NeuraTensorModel":
+        """Load from a local directory, a legacy ``.pt`` checkpoint, or a
+        Hugging Face Hub repo id (needs ``pip install 'neuratensor[hub]'``)."""
+        from neuratensor.serialization import load_pretrained
+        return load_pretrained(
+            cls, name_or_path, map_location=map_location, revision=revision, cache_dir=cache_dir,
+        )
+
+    # ------------------------------------------------------------------ #
+    #  Forward                                                             #
+    # ------------------------------------------------------------------ #
+
     def forward(
         self,
         input_ids: Tensor,
-        states: Optional[List[Optional[BlockState]]] = None,
-    ) -> Tuple[Tensor, List[BlockState], Dict]:
+        states: Optional[Sequence[Optional[BlockState]]] = None,
+    ) -> Tuple[Tensor, List[BlockState], Dict[str, Any]]:
         """
         Args:
             input_ids: [B, T]  token IDs
-            states:    list of per-block BlockState (None = fresh start)
+            states:    per-block BlockState from a previous call (None = fresh start)
 
         Returns:
             logits:  [B, T, vocab_size]
             states:  updated list of BlockState
-            metrics: spike rates per layer and global average
+            metrics: ``spike_rate`` (float), ``per_layer_spike_rate`` (list),
+                     ``estimated_sparsity_pct`` (float) and ``spike_rate_tensor``
+                     (0-dim tensor with gradient, for spike regularisation)
         """
+        if input_ids.dim() != 2:
+            raise ValueError(f"input_ids must be [batch, seq], got shape {tuple(input_ids.shape)}")
+        if input_ids.shape[1] == 0:
+            raise ValueError("input_ids has zero length")
+        n_blocks = len(self.blocks)
         if states is None:
-            states = [None] * len(self.blocks)
+            states = [None] * n_blocks
+        elif len(states) != n_blocks:
+            raise ValueError(f"Expected {n_blocks} states, got {len(states)}")
+
+        seq_len = input_ids.shape[1]
+        if seq_len > self.config.max_seq_len and not self._warned_seq_len:
+            self._warned_seq_len = True
+            warnings.warn(
+                f"Sequence length {seq_len} exceeds config.max_seq_len={self.config.max_seq_len}. "
+                "The model still runs, but quality beyond the training context is untested.",
+                UserWarning,
+                stacklevel=2,
+            )
 
         x = self.embedding(input_ids)
 
-        seq_len = input_ids.shape[1]
-        if seq_len > self.config.max_seq_len:
-            import warnings
-            warnings.warn(
-                f"Input sequence length {seq_len} exceeds max_seq_len "
-                f"{self.config.max_seq_len}; truncating.",
-                UserWarning, stacklevel=2,
-            )
-            input_ids = input_ids[:, :self.config.max_seq_len]
-            x = self.embedding(input_ids)
-
         new_states: List[BlockState] = []
-        all_metrics: List[dict] = []
-
+        rates: List[Tensor] = []
         for i, (block, state) in enumerate(zip(self.blocks, states)):
             x, new_state, m = block(x, state)
+            key = str(i)
+            if key in self.attn_layers:
+                x, new_state.attn = self.attn_layers[key](
+                    x, cache=state.attn if state is not None else None, use_cache=True,
+                )
             new_states.append(new_state)
-            all_metrics.append(m)
+            rates.append(m["spike_rate"])
 
-            # Apply attention after this block if configured
-            if str(i) in self.attn_layers:
-                x = self.attn_layers[str(i)](x)
+        logits = self.lm_head(self.norm(x))
 
-        x = self.norm(x)
-        logits = self.lm_head(x)
-
-        mean_spike_rate = sum(m["spike_rate"] for m in all_metrics) / len(all_metrics)
-        metrics = {
-            "spike_rate": mean_spike_rate,
-            "per_layer_spike_rate": [m["spike_rate"] for m in all_metrics],
-            "estimated_sparsity_pct": (1.0 - mean_spike_rate) * 100,
+        rates_t = torch.stack(rates)
+        per_layer = rates_t.detach().float().cpu().tolist()
+        mean_rate = sum(per_layer) / len(per_layer)
+        metrics: Dict[str, Any] = {
+            "spike_rate": mean_rate,
+            "per_layer_spike_rate": per_layer,
+            "estimated_sparsity_pct": (1.0 - mean_rate) * 100.0,
+            "spike_rate_tensor": rates_t.mean(),
         }
-
         return logits, new_states, metrics
 
     def count_parameters(self) -> int:
@@ -297,6 +294,10 @@ class NeuraTensorModel(nn.Module):
 
     def count_trainable_parameters(self) -> int:
         return sum(p.numel() for p in self.parameters() if p.requires_grad)
+
+    # ------------------------------------------------------------------ #
+    #  Generation                                                          #
+    # ------------------------------------------------------------------ #
 
     @torch.no_grad()
     def generate(
@@ -308,72 +309,103 @@ class NeuraTensorModel(nn.Module):
         top_p: float = 1.0,
         repetition_penalty: float = 1.0,
         stop_tokens: Optional[List[int]] = None,
-        states: Optional[List[Optional[BlockState]]] = None,
+        states: Optional[Sequence[Optional[BlockState]]] = None,
+        pad_token_id: Optional[int] = None,
+        generator: Optional[torch.Generator] = None,
     ) -> Tuple[Tensor, List[BlockState]]:
         """
-        Autoregressive token generation with streaming state.
+        Autoregressive generation with streaming state.
 
         Args:
             input_ids:          [B, T]  prompt token IDs
             max_new_tokens:     how many tokens to generate
-            temperature:        sampling temperature
-            top_k:              top-k sampling (0 = greedy)
+            temperature:        sampling temperature; ``0`` = greedy decoding
+            top_k:              keep the k most likely tokens (0 = disabled)
             top_p:              nucleus sampling threshold (1.0 = disabled)
-            repetition_penalty: penalize repeated tokens (1.0 = disabled)
-            stop_tokens:        list of token IDs to stop generation
+            repetition_penalty: penalise tokens already in the sequence (1.0 = disabled)
+            stop_tokens:        a row stops after emitting one of these
             states:             initial streaming states
+            pad_token_id:       filler for rows that already stopped
+                                (default: the first stop token)
+            generator:          torch.Generator for reproducible sampling
+
+        Returns:
+            tokens: [B, T + n_generated]
+            states: streaming state after consuming every returned token
         """
+        chunks = [input_ids]
+        final_states: Optional[List[BlockState]] = None
+        for token, final_states in self.generate_iter(
+            input_ids,
+            max_new_tokens=max_new_tokens,
+            temperature=temperature,
+            top_k=top_k,
+            top_p=top_p,
+            repetition_penalty=repetition_penalty,
+            stop_tokens=stop_tokens,
+            states=states,
+            pad_token_id=pad_token_id,
+            generator=generator,
+        ):
+            chunks.append(token)
+        if final_states is None:  # max_new_tokens == 0
+            _, final_states, _ = self(input_ids, states)
+        return torch.cat(chunks, dim=1), final_states
+
+    @torch.no_grad()
+    def generate_iter(
+        self,
+        input_ids: Tensor,
+        max_new_tokens: int = 50,
+        temperature: float = 1.0,
+        top_k: int = 50,
+        top_p: float = 1.0,
+        repetition_penalty: float = 1.0,
+        stop_tokens: Optional[List[int]] = None,
+        states: Optional[Sequence[Optional[BlockState]]] = None,
+        pad_token_id: Optional[int] = None,
+        generator: Optional[torch.Generator] = None,
+    ) -> Iterator[Tuple[Tensor, List[BlockState]]]:
+        """Like :meth:`generate`, but yields ``(token [B, 1], states)`` as each token is produced."""
+        was_training = self.training
         self.eval()
-        generated = input_ids
-        stop_set = set(stop_tokens or [])
+        try:
+            device = input_ids.device
+            stop = torch.tensor(sorted(set(stop_tokens or [])), dtype=torch.long, device=device)
+            if pad_token_id is None and stop.numel():
+                pad_token_id = int(stop[0])
+            finished = torch.zeros(input_ids.shape[0], dtype=torch.bool, device=device)
+            history = input_ids
 
-        # Process prompt in one shot
-        logits, states, _ = self(generated, states)
-        next_logits = logits[:, -1, :]
-
-        for _ in range(max_new_tokens):
-            # Repetition penalty
-            if repetition_penalty != 1.0:
-                for b in range(generated.shape[0]):
-                    for token_id in generated[b].tolist():
-                        if next_logits[b, token_id] > 0:
-                            next_logits[b, token_id] /= repetition_penalty
-                        else:
-                            next_logits[b, token_id] *= repetition_penalty
-
-            if temperature != 1.0:
-                next_logits = next_logits / temperature
-
-            if top_k > 0:
-                v, _ = torch.topk(next_logits, min(top_k, next_logits.size(-1)))
-                next_logits[next_logits < v[:, [-1]]] = float("-inf")
-
-            if top_p < 1.0:
-                sorted_logits, sorted_idx = torch.sort(next_logits, descending=True, dim=-1)
-                cumul = torch.cumsum(torch.softmax(sorted_logits, dim=-1), dim=-1)
-                remove = cumul - torch.softmax(sorted_logits, dim=-1) > top_p
-                sorted_logits = sorted_logits.masked_fill(remove, float("-inf"))
-                next_logits = torch.zeros_like(next_logits).scatter_(-1, sorted_idx, sorted_logits)
-
-            probs = torch.softmax(next_logits, dim=-1)
-            next_token = torch.multinomial(probs, num_samples=1)
-            generated = torch.cat([generated, next_token], dim=1)
-
-            # Check stop tokens
-            if stop_set and next_token.item() in stop_set:
-                break
-
-            # Step one token, carry state
-            logits, states, _ = self(next_token, states)
+            logits, cur_states, _ = self(input_ids, states)
             next_logits = logits[:, -1, :]
 
-        return generated, states
+            for _ in range(max_new_tokens):
+                token = _sample_next_token(
+                    next_logits,
+                    history if repetition_penalty != 1.0 else None,
+                    temperature, top_k, top_p, repetition_penalty, generator,
+                )
+                if stop.numel():
+                    token = torch.where(finished.unsqueeze(1), torch.full_like(token, pad_token_id), token)
+                    finished |= torch.isin(token.squeeze(1), stop)
+                if repetition_penalty != 1.0:
+                    history = torch.cat([history, token], dim=1)
+
+                logits, cur_states, _ = self(token, cur_states)
+                next_logits = logits[:, -1, :]
+                yield token, cur_states
+
+                if stop.numel() and bool(finished.all()):
+                    break
+        finally:
+            self.train(was_training)
 
     def info(self) -> str:
         c = self.config
         lines = [
             "=" * 60,
-            f"  NeuraTensor v4 — {c.model_name.upper()}",
+            f"  NeuraTensor — {c.model_name.upper()}",
             "=" * 60,
             f"  Parameters:    {self.count_parameters():>14,}",
             f"  Layers:        {c.n_layers:>14}",
@@ -390,6 +422,43 @@ class NeuraTensorModel(nn.Module):
             lines.append(f"  attn_layers:   {c.n_attn_layers:>14}")
         lines.append("=" * 60)
         return "\n".join(lines)
+
+
+def _sample_next_token(
+    logits: Tensor,
+    history: Optional[Tensor],
+    temperature: float,
+    top_k: int,
+    top_p: float,
+    repetition_penalty: float,
+    generator: Optional[torch.Generator],
+) -> Tensor:
+    """Pick the next token from [B, V] logits. Returns [B, 1]."""
+    logits = logits.float().clone()
+
+    if history is not None:
+        score = logits.gather(1, history)
+        score = torch.where(score > 0, score / repetition_penalty, score * repetition_penalty)
+        logits.scatter_(1, history, score)
+
+    if temperature <= 0.0:
+        return logits.argmax(dim=-1, keepdim=True)
+    if temperature != 1.0:
+        logits = logits / temperature
+
+    if top_k > 0:
+        kth = torch.topk(logits, min(top_k, logits.size(-1))).values[:, -1:]
+        logits = logits.masked_fill(logits < kth, float("-inf"))
+
+    if top_p < 1.0:
+        sorted_logits, sorted_idx = torch.sort(logits, descending=True, dim=-1)
+        probs = torch.softmax(sorted_logits, dim=-1)
+        remove = probs.cumsum(dim=-1) - probs > top_p
+        sorted_logits = sorted_logits.masked_fill(remove, float("-inf"))
+        logits = torch.full_like(logits, float("-inf")).scatter(1, sorted_idx, sorted_logits)
+
+    probs = torch.softmax(logits, dim=-1)
+    return torch.multinomial(probs, num_samples=1, generator=generator)
 
 
 # Convenience alias

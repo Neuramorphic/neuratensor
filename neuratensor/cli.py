@@ -6,7 +6,7 @@ Commands:
   benchmark   Latency / throughput benchmark
   serve       Start FastAPI inference server
   presets     List all model presets
-  version     Print version
+  telemetry   Show / enable / disable anonymous usage statistics
 """
 
 from __future__ import annotations
@@ -16,9 +16,9 @@ import sys
 
 
 def cmd_info(args: argparse.Namespace) -> int:
+    import neuratensor
     from neuratensor.backends.detect import detect_backend
     from neuratensor.utils.device import print_device_info
-    import neuratensor
     print(f"\nNeuraTensor v{neuratensor.__version__}\n")
     print_device_info()
     print()
@@ -29,6 +29,19 @@ def cmd_info(args: argparse.Namespace) -> int:
 def cmd_presets(args: argparse.Namespace) -> int:
     from neuratensor.config.presets import list_presets
     list_presets()
+    return 0
+
+
+def cmd_telemetry(args: argparse.Namespace) -> int:
+    from neuratensor import telemetry
+    if args.action == "enable":
+        telemetry.set_enabled(True)
+    elif args.action == "disable":
+        telemetry.set_enabled(False)
+    st = telemetry.status()
+    print(f"Telemetry is {'ENABLED' if st['enabled'] else 'DISABLED'} ({st['reason']})")
+    if args.action in ("enable", "disable") and st["enabled"] != (args.action == "enable"):
+        print("Note: an environment variable overrides the saved setting.")
     return 0
 
 
@@ -98,7 +111,7 @@ def main() -> int:
 
     parser = argparse.ArgumentParser(
         prog="neuratensor",
-        description="NeuraTensor v4 — neuromorphic inference SDK",
+        description="NeuraTensor — neuromorphic SNN-SSM toolkit",
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {neuratensor.__version__}")
     sub = parser.add_subparsers(dest="cmd", metavar="command")
@@ -108,6 +121,10 @@ def main() -> int:
 
     # presets
     sub.add_parser("presets", help="List available model presets")
+
+    # telemetry
+    p_tel = sub.add_parser("telemetry", help="Show or change anonymous usage statistics")
+    p_tel.add_argument("action", nargs="?", choices=["status", "enable", "disable"], default="status")
 
     # benchmark
     p_bench = sub.add_parser("benchmark", help="Benchmark latency and throughput")
@@ -121,8 +138,9 @@ def main() -> int:
     # serve
     p_serve = sub.add_parser("serve", help="Start FastAPI inference server")
     p_serve.add_argument("--preset", default="small")
-    p_serve.add_argument("--checkpoint", default="", help="Path to .pt checkpoint")
-    p_serve.add_argument("--host", default="0.0.0.0")
+    p_serve.add_argument("--checkpoint", default="", help="Model directory, .pt file or Hub repo id")
+    p_serve.add_argument("--host", default="127.0.0.1",
+                         help="bind address (use 0.0.0.0 to expose; set NEURATENSOR_API_KEY first)")
     p_serve.add_argument("--port", type=int, default=8080)
     p_serve.add_argument("--workers", type=int, default=1)
     p_serve.add_argument("--compile", action="store_true")
@@ -133,6 +151,7 @@ def main() -> int:
         "info": cmd_info,
         "presets": cmd_presets,
         "benchmark": cmd_benchmark,
+        "telemetry": cmd_telemetry,
         "serve": cmd_serve,
     }
 

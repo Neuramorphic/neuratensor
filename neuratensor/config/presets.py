@@ -1,21 +1,23 @@
 """
 Model presets — pico / nano / small / medium / large.
 
-v4 presets include optional hybrid attention layers for long-range retrieval.
+Presets include optional hybrid attention layers for long-range retrieval.
 All presets use a 32k vocabulary and tie the LM head to the embedding.
 
-Approximate parameter counts (with tie_weights=True):
-  pico:   ~3M    (no attention)
-  nano:   ~15M   (1 attention layer)
-  small:  ~80M   (2 attention layers)
-  medium: ~350M  (4 attention layers)
-  large:  ~1.3B  (6 attention layers)
+Parameter counts (exact, tie_weights=True):
+  pico:     3.5M   (no attention)
+  nano:    14.7M   (1 attention layer)
+  small:   74.4M   (2 attention layers)
+  medium:   333M   (4 attention layers)
+  large:   1.35B   (4 attention layers)
 """
+
+import dataclasses
 
 from neuratensor.core.model import ModelConfig
 
 PRESETS: dict[str, ModelConfig] = {
-    # ── 3M — tiny, for unit tests and edge devices ───────────────────────
+    # ── 3.5M — tiny, for unit tests and edge devices ───────────────────────
     "pico": ModelConfig(
         model_name="pico",
         vocab_size=32_000,
@@ -29,7 +31,7 @@ PRESETS: dict[str, ModelConfig] = {
         max_seq_len=512,
         attn_every=0,
     ),
-    # ── 15M — development and prototyping ────────────────────────────────
+    # ── 14.7M — development and prototyping ────────────────────────────────
     "nano": ModelConfig(
         model_name="nano",
         vocab_size=32_000,
@@ -45,7 +47,7 @@ PRESETS: dict[str, ModelConfig] = {
         attn_heads=6,
         attn_window=256,
     ),
-    # ── 80M — the default production preset ──────────────────────────────
+    # ── 74M — the default production preset ──────────────────────────────
     "small": ModelConfig(
         model_name="small",
         vocab_size=32_000,
@@ -61,7 +63,7 @@ PRESETS: dict[str, ModelConfig] = {
         attn_heads=10,
         attn_window=256,
     ),
-    # ── 350M — for serious applications ──────────────────────────────────
+    # ── 333M — for serious applications ──────────────────────────────────
     "medium": ModelConfig(
         model_name="medium",
         vocab_size=32_000,
@@ -77,7 +79,7 @@ PRESETS: dict[str, ModelConfig] = {
         attn_heads=16,
         attn_window=512,
     ),
-    # ── 1.3B — flagship ─────────────────────────────────────────────────
+    # ── 1.35B — flagship ─────────────────────────────────────────────────
     "large": ModelConfig(
         model_name="large",
         vocab_size=32_000,
@@ -102,23 +104,21 @@ PRESETS["1b"] = PRESETS["large"]
 
 
 def get_preset(name: str) -> ModelConfig:
-    """Return a ModelConfig by preset name."""
+    """Return a copy of the ModelConfig for a preset name."""
     key = name.lower().strip()
     if key not in PRESETS:
         available = ", ".join(sorted(k for k in PRESETS.keys() if not k[-1].isdigit()))
         raise ValueError(f"Unknown preset '{name}'. Available: {available}")
-    return PRESETS[key]
+    return dataclasses.replace(PRESETS[key])
 
 
 def list_presets() -> None:
     """Print a table of all available presets."""
-    from neuratensor.core.model import NeuraTensorModel
-    print(f"\n{'Preset':<10} {'d_model':>8} {'layers':>7} {'d_state':>8} {'attn':>5} {'max_seq':>8}  Est. params")
+    print(f"\n{'Preset':<10} {'d_model':>8} {'layers':>7} {'d_state':>8} {'attn':>5} {'max_seq':>8}  Params")
     print("-" * 72)
     for name in ("pico", "nano", "small", "medium", "large"):
         cfg = PRESETS[name]
-        model = NeuraTensorModel(cfg)
-        n = model.count_parameters()
+        n = cfg.n_params_estimate()
         attn_str = f"{cfg.n_attn_layers}" if cfg.attn_every > 0 else "0"
         print(f"{name:<10} {cfg.d_model:>8} {cfg.n_layers:>7} {cfg.d_state:>8} {attn_str:>5} {cfg.max_seq_len:>8}  {n:>12,}")
     print()

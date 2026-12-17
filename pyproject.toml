@@ -1,21 +1,21 @@
 [build-system]
-requires = ["setuptools>=61", "wheel"]
+requires = ["setuptools>=64", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "neuratensor"
-version = "4.0.4"
-description = "Production neuromorphic inference SDK — selective SNN-SSM hybrid with spike sparsity, CPU/CUDA/MPS"
+version = "4.3.0"
+description = "Neuromorphic sequence models in pure PyTorch — spiking neurons + selective state-space model, exact streaming inference, CPU/CUDA/MPS"
 readme = "README.md"
 license = { text = "Apache-2.0" }
 authors = [{ name = "Neuramorphic, Inc.", email = "info@neuramorphic.ai" }]
 requires-python = ">=3.9"
 keywords = [
-    "neuromorphic", "snn", "ssm", "mamba", "cuda", "inference",
-    "deep-learning", "ai", "edge", "jetson",
+    "neuromorphic", "snn", "spiking-neural-networks", "ssm", "mamba",
+    "state-space-model", "pytorch", "deep-learning", "streaming-inference",
 ]
 classifiers = [
-    "Development Status :: 5 - Production/Stable",
+    "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
     "Intended Audience :: Science/Research",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
@@ -27,11 +27,11 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Operating System :: OS Independent",
-    "Environment :: GPU :: NVIDIA CUDA",
+    "Typing :: Typed",
 ]
 dependencies = [
-    "torch>=2.0.0",
-    "numpy>=1.24.0",
+    "torch>=2.1.0",
+    "safetensors>=0.4.0",
 ]
 
 [project.optional-dependencies]
@@ -39,23 +39,22 @@ server = [
     "fastapi>=0.100.0",
     "uvicorn[standard]>=0.23.0",
     "pydantic>=2.0.0",
-    "httpx>=0.24.0",
 ]
-triton = ["triton>=2.1.0"]
+hub = ["huggingface_hub>=0.20.0"]
 dev = [
     "pytest>=7.4.0",
-    "pytest-asyncio>=0.21.0",
-    "black>=23.0.0",
-    "ruff>=0.1.0",
+    "httpx>=0.24.0",
+    "fastapi>=0.100.0",
+    "ruff>=0.4.0",
     "build>=1.0.0",
     "twine>=4.0.0",
 ]
 
 [project.urls]
-Homepage     = "https://neuramorphic.ai"
-Documentation = "https://docs.neuramorphic.ai"
-Repository   = "https://github.com/neuramorphic/neuratensor"
-"Bug Reports" = "https://github.com/neuramorphic/neuratensor/issues"
+Homepage      = "https://neuramorphic.ai"
+Repository    = "https://github.com/Neuramorphic/neuratensor"
+"Bug Reports" = "https://github.com/Neuramorphic/neuratensor/issues"
+Changelog     = "https://github.com/Neuramorphic/neuratensor/blob/main/CHANGELOG.md"
 
 [project.scripts]
 neuratensor = "neuratensor.cli:main"
@@ -64,10 +63,17 @@ neuratensor = "neuratensor.cli:main"
 where = ["."]
 include = ["neuratensor*"]
 
-[tool.black]
-line-length = 100
-target-version = ["py39", "py310", "py311", "py312"]
+[tool.setuptools.package-data]
+neuratensor = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
 
 [tool.ruff]
-line-length = 100
-select = ["E", "F", "W"]
+line-length = 110
+target-version = "py39"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I001"]
+ignore = ["E501"]

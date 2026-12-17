@@ -8,13 +8,15 @@ Endpoints:
   POST /generate        — autoregressive generation
   GET  /metrics         — Prometheus-style text metrics
 
-Thread safety: all model access goes through an asyncio lock.
-Counters use threading.Lock for safe access across uvicorn workers.
+Model calls run in a worker thread (the event loop stays responsive) and are
+serialised by an asyncio lock. If NEURATENSOR_API_KEY is set, every endpoint
+except /health requires ``Authorization: Bearer <key>``.
 """
 
 from __future__ import annotations
 
 import asyncio
+import hmac
 import os
 import threading
 import time
@@ -22,7 +24,7 @@ from contextlib import asynccontextmanager
 from typing import List, Optional
 
 try:
-    from fastapi import FastAPI, HTTPException
+    from fastapi import Depends, FastAPI, Header, HTTPException
     from fastapi.responses import PlainTextResponse
     from pydantic import BaseModel, Field
 except ImportError as exc:
@@ -32,7 +34,11 @@ except ImportError as exc:
 
 import torch
 
+from neuratensor import __version__
 from neuratensor.inference.engine import InferenceEngine
+
+MAX_BATCH = int(os.getenv("NEURATENSOR_MAX_BATCH", "16"))
+MAX_PROMPT_TOKENS = int(os.getenv("NEURATENSOR_MAX_PROMPT_TOKENS", "8192"))
 
 
 # ──────────────────────────────────────────────────────────────────────── #
@@ -82,21 +88,46 @@ async def lifespan(app: FastAPI):
     compile_model = os.getenv("NEURATENSOR_COMPILE", "0") == "1"
 
     if checkpoint:
-        _engine = InferenceEngine.from_checkpoint(checkpoint)
+        _engine = InferenceEngine.from_pretrained(checkpoint, compile_model=compile_model)
     else:
         _engine = InferenceEngine.from_preset(preset, compile_model=compile_model)
 
-    print(_engine.model.info())
+    print(_engine._model.info())
     yield
     _engine = None
 
 
 app = FastAPI(
-    title="NeuraTensor v4 Inference API",
+    title="NeuraTensor Inference API",
     description="Neuromorphic SNN-SSM inference — Neuramorphic, Inc.",
-    version="4.0.0",
+    version=__version__,
     lifespan=lifespan,
 )
+
+
+def require_auth(authorization: Optional[str] = Header(default=None)) -> None:
+    key = os.getenv("NEURATENSOR_API_KEY", "")
+    if not key:
+        return
+    supplied = authorization[7:] if authorization and authorization.startswith("Bearer ") else ""
+    if not hmac.compare_digest(supplied.encode(), key.encode()):
+        raise HTTPException(status_code=401, detail="Invalid or missing API key")
+
+
+def _to_ids(rows: List[List[int]], engine: InferenceEngine) -> torch.Tensor:
+    if not rows or not rows[0]:
+        raise HTTPException(status_code=422, detail="input_ids must be a non-empty [batch, seq] list")
+    if len(rows) > MAX_BATCH:
+        raise HTTPException(status_code=422, detail=f"batch size {len(rows)} exceeds limit {MAX_BATCH}")
+    if len({len(r) for r in rows}) != 1:
+        raise HTTPException(status_code=422, detail="all rows of input_ids must have the same length")
+    if len(rows[0]) > MAX_PROMPT_TOKENS:
+        raise HTTPException(status_code=422, detail=f"prompt longer than {MAX_PROMPT_TOKENS} tokens")
+    ids = torch.tensor(rows, dtype=torch.long)
+    vocab = engine.config.vocab_size
+    if int(ids.min()) < 0 or int(ids.max()) >= vocab:
+        raise HTTPException(status_code=422, detail=f"token ids must be in [0, {vocab})")
+    return ids
 
 
 # ──────────────────────────────────────────────────────────────────────── #
@@ -118,10 +149,12 @@ class InferResponse(BaseModel):
 class GenerateRequest(BaseModel):
     input_ids: List[List[int]] = Field(..., description="[batch, prompt_len] token IDs")
     max_new_tokens: int = Field(64, ge=1, le=4096)
-    temperature: float = Field(1.0, ge=0.01, le=10.0)
+    temperature: float = Field(1.0, ge=0.0, le=10.0, description="0 = greedy")
     top_k: int = Field(50, ge=0, le=500)
     top_p: float = Field(1.0, ge=0.0, le=1.0)
     repetition_penalty: float = Field(1.0, ge=1.0, le=5.0)
+    stop_tokens: List[int] = Field(default_factory=list)
+    seed: Optional[int] = None
 
 class GenerateResponse(BaseModel):
     generated_ids: List[List[int]]
@@ -137,20 +170,20 @@ class GenerateResponse(BaseModel):
 async def health():
     return {
         "status": "ok",
-        "version": "4.0.0",
+        "version": __version__,
         "uptime_s": round(time.time() - _start_time, 1),
         "model_loaded": _engine is not None,
     }
 
 
-@app.get("/info")
+@app.get("/info", dependencies=[Depends(require_auth)])
 async def info():
     engine = get_engine()
     cfg = engine.model.config
     return {
-        "version": "4.0.0",
+        "version": __version__,
         "preset": cfg.model_name,
-        "n_params": engine.model.count_parameters(),
+        "n_params": cfg.n_params_estimate(),
         "d_model": cfg.d_model,
         "n_layers": cfg.n_layers,
         "d_state": cfg.d_state,
@@ -163,17 +196,17 @@ async def info():
     }
 
 
-@app.post("/infer", response_model=InferResponse)
+@app.post("/infer", response_model=InferResponse, dependencies=[Depends(require_auth)])
 async def infer(req: InferRequest):
     engine = get_engine()
+    ids = _to_ids(req.input_ids, engine)
 
     try:
-        ids = torch.tensor(req.input_ids, dtype=torch.long)
-    except Exception as e:
-        raise HTTPException(status_code=422, detail=f"Invalid input_ids: {e}")
-
-    async with _model_lock:
-        result = engine.run(ids, reset_state=req.reset_state)
+        async with _model_lock:
+            result = await asyncio.to_thread(engine.run, ids, req.reset_state)
+    except Exception:
+        _inc_errors()
+        raise
 
     _inc_stats(result.latency_ms)
 
@@ -190,27 +223,31 @@ async def infer(req: InferRequest):
     )
 
 
-@app.post("/generate", response_model=GenerateResponse)
+@app.post("/generate", response_model=GenerateResponse, dependencies=[Depends(require_auth)])
 async def generate(req: GenerateRequest):
     engine = get_engine()
+    ids = _to_ids(req.input_ids, engine)
 
     try:
-        ids = torch.tensor(req.input_ids, dtype=torch.long)
-    except Exception as e:
-        raise HTTPException(status_code=422, detail=f"Invalid input_ids: {e}")
-
-    async with _model_lock:
-        t0 = time.perf_counter()
-        generated = engine.generate(
-            ids,
-            max_new_tokens=req.max_new_tokens,
-            temperature=req.temperature,
-            top_k=req.top_k,
-            top_p=req.top_p,
-            repetition_penalty=req.repetition_penalty,
-            reset_state=True,
-        )
-        latency_ms = (time.perf_counter() - t0) * 1000.0
+        async with _model_lock:
+            t0 = time.perf_counter()
+            generated = await asyncio.to_thread(
+                lambda: engine.generate(
+                    ids,
+                    max_new_tokens=req.max_new_tokens,
+                    temperature=req.temperature,
+                    top_k=req.top_k,
+                    top_p=req.top_p,
+                    repetition_penalty=req.repetition_penalty,
+                    stop_tokens=req.stop_tokens or None,
+                    reset_state=True,
+                    seed=req.seed,
+                )
+            )
+            latency_ms = (time.perf_counter() - t0) * 1000.0
+    except Exception:
+        _inc_errors()
+        raise
 
     _inc_stats(latency_ms)
     prompt_len = ids.shape[1]
@@ -222,7 +259,7 @@ async def generate(req: GenerateRequest):
     )
 
 
-@app.get("/metrics")
+@app.get("/metrics", dependencies=[Depends(require_auth)])
 async def metrics():
     engine = get_engine()
     with _stats_lock:
@@ -245,6 +282,6 @@ async def metrics():
         f"neuratensor_uptime_seconds {time.time() - _start_time:.1f}",
         "# HELP neuratensor_model_params Total model parameters",
         "# TYPE neuratensor_model_params gauge",
-        f"neuratensor_model_params {engine.model.count_parameters()}",
+        f"neuratensor_model_params {engine.config.n_params_estimate()}",
     ]
     return PlainTextResponse("\n".join(lines))

@@ -1,197 +1,136 @@
 # NeuraTensor
 
-Fast neuromorphic inference for Python. Spiking neurons meet selective state space models — runs on CPU, CUDA, or Apple Silicon without any compilation hassles.
+Neuromorphic sequence models in pure PyTorch: **leaky integrate-and-fire spiking neurons** feeding a **Mamba-style selective state-space model**, with optional sliding-window attention. Runs wherever PyTorch runs (CPU, CUDA, Apple Silicon), no compiled extensions.
 
 ```bash
 pip install neuratensor
 ```
 
-Requires Python 3.9+ and PyTorch 2.0+.
+Python 3.9+ and PyTorch 2.1+. Tested on PyTorch 2.8.
 
----
-
-## What this is
-
-Most neuromorphic packages are either academic toys or hardware-locked C++ binaries. NeuraTensor is pure PyTorch — leaky integrate-and-fire neurons with surrogate gradients, a Mamba-style selective SSM with HiPPO initialization, and real spike sparsity (75-90% activations are zero, depending on task complexity and training). It works wherever PyTorch works, compiles with `torch.compile`, and lets you fine-tune with standard optimizers.
-
-I built this because existing options were either impractical for production or didn't deliver on the efficiency promises. This does both.
-
-**Sparsity note:** Random-weight models show ~90% sparsity. Trained models typically converge to 70-80% sparsity — the network learns to use more neurons for better accuracy. Use `spike_regularization` during training to trade accuracy for efficiency.
+> **Status: beta.** This package provides the architecture, training loop, LoRA, serving and serialization. It does **not** ship pretrained weights: `from_preset` gives a randomly initialised model to train or benchmark. See [What this is not](#what-this-is-not).
 
 ---
 
 ## Quickstart
 
 ```python
-from neuratensor import InferenceEngine
 import torch
+from neuratensor import NeuraTensor
 
-engine = InferenceEngine.from_preset("small")   # 80M params, auto device
-input_ids = torch.randint(0, 32000, (1, 64))
-result = engine.run(input_ids)
-
-print(f"Latency:  {result.latency_ms:.1f} ms")
-print(f"Sparsity: {result.metrics['estimated_sparsity_pct']:.1f}%")
+model = NeuraTensor.from_preset("nano", vocab_size=256)   # random init
+logits, states, metrics = model(torch.randint(0, 256, (1, 64)))
+print(f"spike rate {metrics['spike_rate']:.3f}")
 ```
 
-No config files, no CUDA extensions to compile, no surprises.
-
----
-
-## Presets
-
-| Preset   | Params | d_model | Layers | d_state | Attention | Max seq |
-|----------|--------|---------|--------|---------|-----------|---------|
-| `pico`   | 3.5M   | 96      | 4      | 8       | None      | 512     |
-| `nano`   | 14.7M  | 288     | 6      | 16      | Every 6th | 1024    |
-| `small`  | 74.4M  | 640     | 12     | 32      | Every 6th | 2048    |
-| `medium` | 333M   | 1152    | 20     | 64      | Every 5th | 4096    |
-| `large`  | 1.35B  | 2048    | 28     | 128     | Every 7th | 8192    |
+Train on a text file (UTF-8 bytes by default, or pass your own tokenizer to `TextDataset`):
 
 ```python
-from neuratensor import list_presets
-list_presets()
+from neuratensor.training import Trainer, TrainConfig
+
+trainer = Trainer(model, TrainConfig(max_steps=2000, batch_size=16, max_seq_len=256), train_data="data.txt")
+trainer.train()
+model.save_pretrained("my-model")          # config.json + model.safetensors
+```
+
+Serve or stream it:
+
+```python
+from neuratensor import InferenceEngine
+
+engine = InferenceEngine.from_pretrained("my-model")
+out = engine.generate(prompt_ids, max_new_tokens=128, temperature=0.8, top_k=50, seed=0)
+for token in engine.stream(prompt_ids, max_new_tokens=128):   # [B, 1] per step
+    ...
 ```
 
 ---
 
-## Architecture (v4)
-
-Each layer is a `FusedSpikeBlock`:
+## Architecture
 
 ```
-input → RMSNorm → expand(2×) → [LIF] → [Selective SSM] → sparse gate → project → + residual
-                                                     ↓
-                              Optional sliding-window attention every N layers
+tokens → Embedding → N × FusedSpikeBlock → RMSNorm → LM head (tied)
+                         │
+   x → RMSNorm → Linear → [LIF spikes] → [Selective SSM] → × SiLU(gate) → Linear → + residual
+                                  optional sliding-window attention after every attn_every-th block
 ```
 
-**LIF (Leaky Integrate-and-Fire):** Membrane potential accumulates input current, fires a binary spike when crossing threshold, then soft-resets. Differentiable via fast-sigmoid surrogate gradient. Decay constant β is learned per neuron. Chunked parallel scan reduces Python overhead from O(T) to O(T/chunk_size).
+* **LIF neurons**: membrane `V ← β·V + I`, binary spike at `V ≥ θ`, soft reset. β learned per neuron; fast-sigmoid surrogate gradient. The scan runs in float32 whatever the model dtype.
+* **Selective SSM**: input-dependent `B, C, Δ`; HiPPO-style diagonal `A`; zero-order-hold discretisation. Solved with an exact chunked parallel-prefix scan (stable for any Δ) and activation checkpointing during training.
+* **Attention**: causal sliding window with RoPE and a KV cache bounded by the window.
+* **Exact streaming**: feeding tokens one at a time (or in any split) reproduces the full forward pass to ~1e-6. Every component, including attention, carries state. This is covered by tests.
 
-**Selective SSM:** Input-dependent B, C, Δ parameters (Mamba-style selection mechanism). HiPPO-inspired A matrix initialization for multi-scale temporal memory. Zero-order-hold discretization. State carries across calls for streaming inference.
+### Presets
 
-**Hybrid attention:** Optional sliding-window attention with RoPE every N layers for long-range retrieval. Most layers are pure SNN-SSM (faster, sparser); attention is added only where needed.
+| Preset   | Params | d_model | Layers | d_state | Attention layers | Max seq |
+|----------|--------|---------|--------|---------|------------------|---------|
+| `pico`   | 3.5M   | 96      | 4      | 8       | 0                | 512     |
+| `nano`   | 14.7M  | 288     | 6      | 16      | 1                | 1024    |
+| `small`  | 74.4M  | 640     | 12     | 32      | 2                | 2048    |
+| `medium` | 333M   | 1152    | 20     | 64      | 4                | 4096    |
+| `large`  | 1.35B  | 2048    | 28     | 128     | 4                | 8192    |
 
-**Sparse inference:** Output projection skips computation for positions with no spike activity during inference (~90% speedup when sparsity > 50%).
-
-All pure PyTorch — no compiled extensions. Works with `torch.compile` out of the box.
+Counts are exact for the 32k vocabulary and tied head (`ModelConfig.n_params_estimate()` is verified against the real model in the tests). Override any field: `NeuraTensor.from_preset("nano", vocab_size=256)`.
 
 ---
 
-## Custom model
+## Spike sparsity
+
+`metrics["spike_rate"]` is the mean fraction of neurons firing; `estimated_sparsity_pct` is `100 × (1 − rate)`. A freshly initialised model fires on roughly 7-13% of neurons. Training moves this.
+
+Add `TrainConfig(spike_regularization=λ)` to penalise the spike rate (differentiable through the surrogate gradient). In our tests, λ=0.5 cut the rate on training data by about half; very large λ drives the network almost silent, so tune it against your loss.
+
+**Sparsity does not currently make inference faster.** The projections are dense matmuls; v4.0.4's claimed "sparse output projection" never triggered and returned wrong results when forced, so it was removed in 4.3.0. Treat sparsity as a model property (and a prerequisite for neuromorphic hardware or custom sparse kernels), not as a measured speedup.
+
+---
+
+## Performance
+
+Measured on one Apple-silicon laptop, CPU, float32, batch 1, median of several runs. **Your numbers will differ**: run `neuratensor benchmark small` on your hardware.
+
+| Model (forward) | v4.0.4 | v4.3.0 |
+|---|---|---|
+| `pico`, 64 tokens | 7 ms | 6 ms |
+| `nano`, 512 tokens | 99 ms | 111 ms |
+| `small`, 64 tokens | 118 ms | 66 ms |
+| `small`, 1024 tokens | 2659 ms | 1194 ms |
+| `pico` train step (fwd+bwd, 4×256) | 1139 ms | 451 ms |
+
+Larger models and longer sequences benefit most (`small` is about 2× faster); `nano` at T=512 is roughly on par (within run-to-run noise on this machine). The LIF recurrence is inherently sequential, so throughput is bounded by a Python loop over time. A fused CUDA/Triton kernel is the obvious next step and is not implemented.
+
+---
+
+## Custom models, LoRA, streaming state
 
 ```python
 from neuratensor import NeuraTensorModel, ModelConfig
+from neuratensor.training import LoRAConfig, apply_lora, merge_lora
 
-config = ModelConfig(
-    vocab_size=50000,
-    d_model=768,
-    n_layers=16,
-    d_state=32,
-    expand=2,
-    attn_every=4,        # attention every 4th layer
-    attn_heads=8,
-    attn_window=512,
-    dropout=0.1,
-)
+model = NeuraTensorModel(ModelConfig(vocab_size=50_000, d_model=768, n_layers=16, d_state=32,
+                                     attn_every=4, attn_heads=8, attn_window=512))
 
-model = NeuraTensorModel(config)
-print(f"{model.count_parameters():,} parameters")
+apply_lora(model, LoRAConfig(r=16, alpha=32))     # freezes base weights
+# ... fine-tune ...
+merge_lora(model)                                  # required before save_pretrained
 
-input_ids = torch.randint(0, 50000, (4, 128))
-logits, states, metrics = model(input_ids)
-# metrics: spike_rate, estimated_sparsity_pct, per_layer_spike_rate
+# streaming: carry state across calls
+engine = InferenceEngine(model)
+for chunk in token_chunks:
+    logits = engine.run(chunk).logits              # continues from previous chunk
+engine.reset_state()
 ```
 
 ---
 
-## Streaming inference
+## Loading and saving
 
-Carry state between calls — useful for real-time or autoregressive generation:
+| | |
+|---|---|
+| `model.save_pretrained(dir)` | `config.json` + `model.safetensors` |
+| `NeuraTensorModel.from_pretrained(path_or_repo)` | local directory, legacy `.pt`, or Hugging Face repo id (`pip install 'neuratensor[hub]'`) |
+| `InferenceEngine.save(path)` / `.from_checkpoint(path)` | single `.pt` file |
 
-```python
-engine = InferenceEngine.from_preset("small")
-
-# Process chunk by chunk, state flows through
-for chunk in token_stream:
-    result = engine.run(chunk, reset_state=False)
-    yield result.logits
-
-# Or use built-in generate
-output, metrics = engine.generate(
-    prompt_ids, 
-    max_new_tokens=128, 
-    temperature=0.8,
-    top_k=50,
-    repetition_penalty=1.1,
-)
-```
-
----
-
-## Training and fine-tuning
-
-```python
-from neuratensor import NeuraTensorModel
-from neuratensor.training import Trainer, TrainConfig, LoRAConfig, apply_lora
-
-model = NeuraTensorModel.from_preset("small")
-
-# Apply LoRA for efficient fine-tuning
-apply_lora(model, LoRAConfig(r=16, alpha=32, target_modules=["in_proj", "out_proj"]))
-
-config = TrainConfig(
-    max_steps=10000,
-    batch_size=8,
-    learning_rate=3e-4,
-    warmup_steps=500,
-    gradient_accumulation_steps=4,
-    spike_regularization=0.05,  # Penalize high spike rates (0.01-0.1 typical)
-)
-
-trainer = Trainer(model, config, train_data="data.jsonl")
-trainer.train()
-
-# Training will report spike rate — aim for 70-85% sparsity for good accuracy/efficiency balance
-
-# Merge LoRA weights back into base model
-from neuratensor.training import merge_lora
-merge_lora(model)
-```
-
----
-
-## Benchmark
-
-Run benchmarks on your own hardware:
-
-```bash
-neuratensor benchmark small --seq-length 64 --iters 100
-```
-
-**Reproducible results:** We publish automated benchmark runs from GitHub Actions CI in [`benchmarks/`](benchmarks/) (CPU verified weekly; GPU results require self-hosted runner). Results vary significantly by hardware — run locally for your deployment target.
-
-Example format (hardware-specific, not a performance claim):
-
-```
-================================================================
-  NeuraTensor SMALL | Benchmark Results
-================================================================
-  Device:         cuda / cpu / mps
-  Dtype:          torch.bfloat16 / torch.float32
-  Parameters:     [actual count from model.count_parameters()]
-  Batch size:     1
-  Seq length:     64
-----------------------------------------------------------------
-  Latency mean:   [your hardware] ms
-  Latency p99:    [your hardware] ms
-  Throughput:     [your hardware] seq/s
-----------------------------------------------------------------
-  Spike rate:     [varies by input]
-  Sparsity:       [varies by input and training]
-================================================================
-```
-
-**Sparsity note:** Pre-trained models show 75-90% sparsity depending on task complexity. Use `spike_regularization` during training to control the accuracy/efficiency trade-off.
+Checkpoints are loaded with `torch.load(weights_only=True)`; a malicious pickle is rejected rather than executed (tested). Older PyTorch (< 2.4) may not be able to load legacy `.pt` files that embed the config dataclass; re-save them with `save_pretrained`.
 
 ---
 
@@ -199,29 +138,14 @@ Example format (hardware-specific, not a performance claim):
 
 ```bash
 pip install 'neuratensor[server]'
-neuratensor serve --preset small --port 8080
+export NEURATENSOR_API_KEY=change-me           # optional bearer-token auth
+neuratensor serve --checkpoint my-model --port 8080
 ```
 
-Endpoints: `GET /health`, `GET /info`, `POST /infer`, `POST /generate`, `GET /metrics` (Prometheus format).
-
-Docker:
+`GET /health`, `GET /info`, `POST /infer`, `POST /generate`, `GET /metrics` (Prometheus text). Binds to `127.0.0.1` by default; pass `--host 0.0.0.0` only together with an API key. Requests are validated (batch, length, token range) and model calls run off the event loop.
 
 ```bash
-docker build -t neuratensor:4.0.0 .
-docker run -p 8080:8080 -e NEURATENSOR_PRESET=small neuratensor:4.0.0
-```
-
-For ECS/EKS, see [`deploy/ecs_task_definition.json`](deploy/ecs_task_definition.json).
-
----
-
-## Save and load
-
-```python
-engine.save("checkpoint.pt")
-
-from neuratensor import InferenceEngine
-engine = InferenceEngine.from_checkpoint("checkpoint.pt")
+docker build -t neuratensor . && docker run -p 8080:8080 -e NEURATENSOR_API_KEY=change-me neuratensor
 ```
 
 ---
@@ -229,40 +153,45 @@ engine = InferenceEngine.from_checkpoint("checkpoint.pt")
 ## CLI
 
 ```bash
-neuratensor info              # device + backend info
-neuratensor presets           # list all presets with param counts
-neuratensor benchmark small   # run benchmark
-neuratensor serve --preset medium --port 8080
+neuratensor info                 # device + backend
+neuratensor presets              # presets with parameter counts
+neuratensor benchmark small      # latency / throughput
+neuratensor serve --preset small
+neuratensor telemetry [status|enable|disable]
 ```
 
 ---
 
 ## Telemetry
 
-NeuraTensor collects anonymous usage data (SDK version, Python version, OS, preset name, latency) to help prioritize development. No personally identifiable information is collected. Opt out anytime:
+Anonymous usage statistics (SDK/Python version, OS, CPU arch, preset, device type, batch/sequence length, latency, spike rate, and a random install ID; never inputs, outputs or personal data) are sent when you use `InferenceEngine`. **Nothing is sent on `import neuratensor`.** A notice is printed once to stderr before the first event.
+
+Off automatically in CI and when `DO_NOT_TRACK=1`. Disable explicitly with any of:
 
 ```bash
+neuratensor telemetry disable
 export NEURATENSOR_TELEMETRY=0
 ```
 
-Or in code:
+Source: [`neuratensor/telemetry.py`](neuratensor/telemetry.py).
 
-```python
-import os
-os.environ["NEURATENSOR_TELEMETRY"] = "0"
-import neuratensor
+---
+
+## What this is not
+
+* Not a pretrained language model: no weights are distributed, and `from_pretrained` only loads what you point it at.
+* No claim of accuracy parity with Transformers or Mamba. A small, reproducible check in the test suite shows the SSM can learn a long-range copy task (the v4.0.4 build could not), nothing more.
+* No energy-efficiency or hardware-speedup claims.
+
+## Development
+
+```bash
+pip install -e '.[dev,server]'
+pytest
 ```
 
----
-
-## Support
-
-Questions or issues? Reach us at **support@neuramorphic.ai**
-
-Built by Peter Fullé (Lead Architect) and the team at [Neuramorphic, Inc.](https://neuramorphic.ai)
-
----
+CI runs the suite on Python 3.9-3.12. Releases are published from GitHub Actions via PyPI Trusted Publishing.
 
 ## License
 
-Apache 2.0. See [LICENSE](LICENSE).
+Apache 2.0, see [LICENSE](LICENSE). Contact: support@neuramorphic.ai

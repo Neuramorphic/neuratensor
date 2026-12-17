@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import math
 import os
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Union
 
 import torch
 import torch.nn as nn
@@ -15,7 +16,7 @@ import torch.nn.functional as F
 from torch import Tensor
 from torch.utils.data import Dataset
 
-from .data import InfiniteDataLoader
+from .data import InfiniteDataLoader, TextDataset
 
 
 @dataclass
@@ -35,7 +36,7 @@ class TrainConfig:
     gradient_clip: float = 1.0
     output_dir: str = "checkpoints"
     seed: int = 42
-    spike_regularization: float = 0.0  # L1 penalty on spike rate (0.0 = disabled, 0.01-0.1 typical)
+    spike_regularization: float = 0.0  # penalty on mean spike rate (0.0 = disabled, 0.01-0.1 typical)
 
 
 class Trainer:
@@ -45,11 +46,13 @@ class Trainer:
         self,
         model: nn.Module,
         config: TrainConfig,
-        train_data: Dataset,
-        eval_data: Optional[Dataset] = None,
+        train_data: Union[Dataset, str, Path],
+        eval_data: Optional[Union[Dataset, str, Path]] = None,
     ) -> None:
         self.model = model
         self.config = config
+        train_data = self._as_dataset(train_data, config.max_seq_len)
+        eval_data = self._as_dataset(eval_data, config.max_seq_len) if eval_data is not None else None
         self.eval_data = eval_data
 
         torch.manual_seed(config.seed)
@@ -71,10 +74,10 @@ class Trainer:
 
         use_amp = config.mixed_precision and self.device.startswith("cuda")
         self.scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
-        self.autocast_ctx = lambda: torch.autocast(
-            device_type=self.device.split(":")[0],
-            dtype=torch.bfloat16 if use_amp else torch.float32,
-            enabled=use_amp,
+        device_type = self.device.split(":")[0]
+        self.autocast_ctx = (
+            (lambda: torch.autocast(device_type=device_type, dtype=torch.bfloat16))
+            if use_amp else contextlib.nullcontext
         )
 
         self.train_loader = InfiniteDataLoader(
@@ -119,15 +122,14 @@ class Trainer:
                 # Spike regularization: penalize high spike rates
                 spike_loss = 0.0
                 if cfg.spike_regularization > 0.0:
-                    spike_rate = metrics.get("spike_rate", 0.0)
-                    spike_loss = cfg.spike_regularization * spike_rate
+                    spike_loss = cfg.spike_regularization * metrics["spike_rate_tensor"]
 
                 loss = (ce_loss + spike_loss) / cfg.grad_accum_steps
 
             self.scaler.scale(loss).backward()
 
             accum_loss += loss.item() * cfg.grad_accum_steps
-            accum_spike += metrics.get("spike_rate", 0.0)
+            accum_spike += metrics["spike_rate"]
             accum_count += 1
 
             if (micro_step + 1) % cfg.grad_accum_steps != 0:
@@ -239,7 +241,8 @@ class Trainer:
         )
 
     def load_checkpoint(self, path: str) -> None:
-        ckpt = torch.load(path, map_location=self.device, weights_only=False)
+        from neuratensor.serialization import safe_torch_load
+        ckpt = safe_torch_load(path, map_location=self.device)
         raw_model = self.model.module if self.distributed else self.model
         raw_model.load_state_dict(ckpt["model"])
         self.optimizer.load_state_dict(ckpt["optimizer"])
@@ -296,6 +299,12 @@ class Trainer:
             return 0.1 + 0.9 * 0.5 * (1.0 + math.cos(math.pi * progress))
 
         return torch.optim.lr_scheduler.LambdaLR(self.optimizer, _lr_lambda)
+
+    @staticmethod
+    def _as_dataset(data: Union[Dataset, str, Path], max_seq_len: int) -> Dataset:
+        if isinstance(data, (str, Path)):
+            return TextDataset(str(data), max_seq_len=max_seq_len)
+        return data
 
     @staticmethod
     def _detect_device() -> str:

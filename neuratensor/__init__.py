@@ -1,64 +1,66 @@
 """
-NeuraTensor v4 — Production Neuromorphic Inference SDK
-========================================================
+NeuraTensor — neuromorphic sequence models in pure PyTorch
+===========================================================
 
-Real SNN-SSM hybrid architecture:
-  • Leaky Integrate-and-Fire neurons (chunked parallel scan, surrogate gradient)
+Hybrid SNN-SSM architecture:
+  • Leaky Integrate-and-Fire neurons with surrogate gradients
   • Selective State Space Model (input-dependent B, C, Δ — Mamba-style)
   • HiPPO-inspired A initialization for multi-scale temporal memory
-  • Fused SNN→SSM residual blocks with spike-aware sparse inference
-  • Optional sliding-window attention for long-range retrieval
-  • Streaming inference with persistent state
+  • Optional sliding-window attention with RoPE and KV cache
+  • Exact streaming inference: token-by-token == full forward
   • CPU / CUDA / MPS — no compiled extensions required
-  • torch.compile ready
 
 Quick start::
 
     from neuratensor import NeuraTensor
 
-    model = NeuraTensor.from_preset("small")       # 80M params
+    model = NeuraTensor.from_preset("small")       # 74M params, random init
     logits, states, metrics = model(input_ids)
     print(f"Spike rate: {metrics['spike_rate']:.3f}")
-    print(f"Sparsity:   {metrics['estimated_sparsity_pct']:.1f}%")
 
 Inference engine::
 
     from neuratensor import InferenceEngine
 
-    engine = InferenceEngine.from_preset("small")
+    engine = InferenceEngine.from_pretrained("path/to/model")
     result = engine.run(input_ids)
     stats  = engine.benchmark()
 
 Training::
 
-    from neuratensor.training import Trainer, TrainConfig, LoRAConfig, apply_lora
+    from neuratensor.training import Trainer, TrainConfig
 
-    model = NeuraTensor.from_preset("small")
-    apply_lora(model, LoRAConfig(r=16))
-    trainer = Trainer(model, TrainConfig(max_steps=1000), train_data="data.jsonl")
+    model = NeuraTensor.from_preset("nano", vocab_size=256)
+    trainer = Trainer(model, TrainConfig(max_steps=1000), train_data="data.txt")
     trainer.train()
+    model.save_pretrained("my-model")
 
 © 2024-2026 Neuramorphic, Inc. — Apache 2.0
 """
 
-__version__ = "4.0.4"
+
+__version__ = "4.3.0"
 __author__ = "Neuramorphic, Inc."
 __email__ = "info@neuramorphic.ai"
 __license__ = "Apache-2.0"
 
-from neuratensor.core.model import NeuraTensorModel, ModelConfig
-from neuratensor.core.snn import LIFLayer, AdaptiveLIFLayer
-from neuratensor.core.ssm import SelectiveSSMLayer, SSMLayer
-from neuratensor.core.fused import FusedSpikeBlock, FusedSNNSSMBlock, BlockState
-from neuratensor.core.model import SlidingWindowAttention, RotaryEmbedding
-from neuratensor.config.presets import get_preset, list_presets, PRESETS
-from neuratensor.inference.engine import InferenceEngine, InferenceResult
-from neuratensor.backends.detect import detect_backend
 from neuratensor import telemetry as _telemetry
 
-# Fire import event
 _telemetry._VERSION = __version__
-_telemetry.track_import(__version__)
+
+from neuratensor.backends.detect import detect_backend  # noqa: E402
+from neuratensor.config.presets import PRESETS, get_preset, list_presets  # noqa: E402
+from neuratensor.core.attention import (  # noqa: E402
+    AttentionCache,
+    RotaryEmbedding,
+    SlidingWindowAttention,
+)
+from neuratensor.core.fused import BlockState, FusedSNNSSMBlock, FusedSpikeBlock  # noqa: E402
+from neuratensor.core.model import ModelConfig, NeuraTensorModel  # noqa: E402
+from neuratensor.core.norm import RMSNorm  # noqa: E402
+from neuratensor.core.snn import AdaptiveLIFLayer, LIFLayer  # noqa: E402
+from neuratensor.core.ssm import SelectiveSSMLayer, SSMLayer  # noqa: E402
+from neuratensor.inference.engine import InferenceEngine, InferenceResult  # noqa: E402
 
 # Top-level convenience alias
 NeuraTensor = NeuraTensorModel
@@ -76,9 +78,11 @@ __all__ = [
     "FusedSpikeBlock",
     "FusedSNNSSMBlock",
     "BlockState",
+    "RMSNorm",
     # Attention
     "SlidingWindowAttention",
     "RotaryEmbedding",
+    "AttentionCache",
     # Config
     "get_preset",
     "list_presets",

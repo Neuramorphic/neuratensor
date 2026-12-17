@@ -15,18 +15,22 @@ Tests:
 from __future__ import annotations
 
 import tempfile
+
 import pytest
 import torch
 
 from neuratensor import (
-    NeuraTensorModel, ModelConfig,
-    LIFLayer, AdaptiveLIFLayer,
+    AdaptiveLIFLayer,
+    BlockState,
+    FusedSpikeBlock,
+    InferenceEngine,
+    LIFLayer,
+    ModelConfig,
+    NeuraTensorModel,
     SelectiveSSMLayer,
-    FusedSpikeBlock, BlockState,
-    InferenceEngine, get_preset,
     SlidingWindowAttention,
+    get_preset,
 )
-
 
 # ──────────────────────────────────────────────────────────────────────── #
 #  Fixtures                                                                 #

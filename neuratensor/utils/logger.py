@@ -1,7 +1,7 @@
 from __future__ import annotations
+
 import logging
 import sys
-
 
 _COLORS = {"DEBUG": "\033[36m", "INFO": "\033[32m", "WARNING": "\033[33m",
            "ERROR": "\033[31m", "CRITICAL": "\033[35m"}
