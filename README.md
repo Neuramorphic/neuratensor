@@ -50,12 +50,7 @@ for token in engine.stream(prompt_ids, max_new_tokens=128):   # [B, 1] per step
 
 ## Architecture
 
-```
-tokens → Embedding → N × FusedSpikeBlock → RMSNorm → LM head (tied)
-                         │
-   x → RMSNorm → Linear → [LIF spikes] → [Selective SSM] → × SiLU(gate) → Linear → + residual
-                                  optional sliding-window attention after every attn_every-th block
-```
+<img src="assets/architecture.svg" alt="NeuraTensor architecture: N fused spike blocks between the embedding and a tied LM head. Each block runs RMSNorm, a linear projection, LIF spiking neurons and a selective SSM, gated by SiLU, with a residual connection." width="880">
 
 * **LIF neurons**: membrane `V ← β·V + I`, binary spike at `V ≥ θ`, soft reset. β learned per neuron; fast-sigmoid surrogate gradient by default (see [Training the spiking layer](#training-the-spiking-layer)). The scan runs in float32 whatever the model dtype.
 * **Selective SSM**: input-dependent `B, C, Δ`; HiPPO-style diagonal `A`; zero-order-hold discretisation. Solved with an exact chunked parallel-prefix scan (stable for any Δ) and activation checkpointing during training.
@@ -118,6 +113,8 @@ model = NeuraTensor.from_preset(
 * `beta_init_high`: when set, the initial decays of the neurons in each layer go linearly from `beta_init` to `beta_init_high`, instead of every neuron starting at `beta_init`.
 
 Measured on byte-level language modelling with the `pico` shape (414,436 parameters with a 256-byte vocabulary), 2,000 training steps, one training recipe, five seeds. Test loss in bits per byte, lower is better:
+
+<img src="assets/spiking-results.svg" alt="Test loss in bits per byte on Tiny Shakespeare and an enwik8 slice for the five configurations in the table below." width="880">
 
 | | Tiny Shakespeare | enwik8 slice (1.1 MB) |
 |---|---|---|
