@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 300" width="880" height="300" role="img" aria-label="Test loss in bits per byte for five configurations on Tiny Shakespeare and an enwik8 slice; lower is better.">
+  <title>Test loss, bits per byte (lower is better)</title>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #1f2328; font-size: 13px; }
+    .s { font-size: 11.5px; fill: #59636e; }
+    .h { font-size: 13px; font-weight: 600; }
+    .num { font-variant-numeric: tabular-nums; }
+    .grid { stroke: #eaeef2; stroke-width: 1; }
+    .axis { stroke: #d0d7de; stroke-width: 1; }
+    .err { stroke: #8c959f; stroke-width: 1.5; }
+    .base { fill: #59636e; stroke: #ffffff; stroke-width: 2; }
+    .acc { fill: #B1E225; stroke: #6f8f0e; stroke-width: 1.5; }
+    .ref { fill: #ffffff; stroke: #8c959f; stroke-width: 1.75; }
+    @media (prefers-color-scheme: dark) {
+      text { fill: #e6edf3; }
+      .s { fill: #9198a1; }
+      .grid { stroke: #21262d; }
+      .axis { stroke: #3d444d; }
+      .err { stroke: #656c76; }
+      .base { fill: #9198a1; stroke: #0d1117; }
+      .acc { fill: #B1E225; stroke: #0d1117; }
+      .ref { fill: #0d1117; stroke: #9198a1; }
+    }
+  </style>
+  <text class="h" x="20" y="24">Test loss, bits per byte</text>
+  <text class="s" x="20" y="42">Lower is better. pico shape, 2,000 steps, mean ± spread over five seeds.</text>
+  <text class="h" x="232.0" y="66">Tiny Shakespeare</text>
+  <line class="grid" x1="232.0" y1="78" x2="232.0" y2="278"/>
+  <text class="s num" x="232.0" y="296" text-anchor="middle">2.3</text>
+  <line class="grid" x1="281.3" y1="78" x2="281.3" y2="278"/>
+  <text class="s num" x="281.3" y="296" text-anchor="middle">2.4</text>
+  <line class="grid" x1="330.7" y1="78" x2="330.7" y2="278"/>
+  <text class="s num" x="330.7" y="296" text-anchor="middle">2.5</text>
+  <line class="grid" x1="380.0" y1="78" x2="380.0" y2="278"/>
+  <text class="s num" x="380.0" y="296" text-anchor="middle">2.6</text>
+  <line class="grid" x1="429.3" y1="78" x2="429.3" y2="278"/>
+  <text class="s num" x="429.3" y="296" text-anchor="middle">2.7</text>
+  <line class="grid" x1="478.7" y1="78" x2="478.7" y2="278"/>
+  <text class="s num" x="478.7" y="296" text-anchor="middle">2.8</text>
+  <line class="grid" x1="528.0" y1="78" x2="528.0" y2="278"/>
+  <text class="s num" x="528.0" y="296" text-anchor="middle">2.9</text>
+  <line class="axis" x1="232.0" y1="278" x2="528.0" y2="278"/>
+  <line class="err" x1="387.9" y1="98.0" x2="421.4" y2="98.0"/>
+  <circle class="base" cx="404.7" cy="98.0" r="5.5"/>
+  <text class="s num" x="429.4" y="102.0">2.650</text>
+  <line class="err" x1="298.1" y1="138.0" x2="309.9" y2="138.0"/>
+  <circle class="acc" cx="304.0" cy="138.0" r="5.5"/>
+  <text class="s num" x="317.9" y="142.0">2.446</text>
+  <line class="err" x1="272.0" y1="178.0" x2="283.8" y2="178.0"/>
+  <circle class="acc" cx="277.9" cy="178.0" r="5.5"/>
+  <text class="s num" x="291.8" y="182.0">2.393</text>
+  <line class="err" x1="254.2" y1="218.0" x2="267.0" y2="218.0"/>
+  <circle class="ref" cx="260.6" cy="218.0" r="5.5"/>
+  <text class="s num" x="275.0" y="222.0">2.358</text>
+  <line class="err" x1="286.3" y1="258.0" x2="349.4" y2="258.0"/>
+  <circle class="ref" cx="317.8" cy="258.0" r="5.5"/>
+  <text class="s num" x="357.4" y="262.0">2.474</text>
+  <text class="h" x="564.0" y="66">enwik8 slice (1.1 MB)</text>
+  <line class="grid" x1="564.0" y1="78" x2="564.0" y2="278"/>
+  <text class="s num" x="564.0" y="296" text-anchor="middle">2.3</text>
+  <line class="grid" x1="613.3" y1="78" x2="613.3" y2="278"/>
+  <text class="s num" x="613.3" y="296" text-anchor="middle">2.4</text>
+  <line class="grid" x1="662.7" y1="78" x2="662.7" y2="278"/>
+  <text class="s num" x="662.7" y="296" text-anchor="middle">2.5</text>
+  <line class="grid" x1="712.0" y1="78" x2="712.0" y2="278"/>
+  <text class="s num" x="712.0" y="296" text-anchor="middle">2.6</text>
+  <line class="grid" x1="761.3" y1="78" x2="761.3" y2="278"/>
+  <text class="s num" x="761.3" y="296" text-anchor="middle">2.7</text>
+  <line class="grid" x1="810.7" y1="78" x2="810.7" y2="278"/>
+  <text class="s num" x="810.7" y="296" text-anchor="middle">2.8</text>
+  <line class="grid" x1="860.0" y1="78" x2="860.0" y2="278"/>
+  <text class="s num" x="860.0" y="296" text-anchor="middle">2.9</text>
+  <line class="axis" x1="564.0" y1="278" x2="860.0" y2="278"/>
+  <line class="err" x1="803.8" y1="98.0" x2="824.5" y2="98.0"/>
+  <circle class="base" cx="814.1" cy="98.0" r="5.5"/>
+  <text class="s num" x="832.5" y="102.0">2.807</text>
+  <line class="err" x1="685.4" y1="138.0" x2="696.2" y2="138.0"/>
+  <circle class="acc" cx="690.8" cy="138.0" r="5.5"/>
+  <text class="s num" x="704.2" y="142.0">2.557</text>
+  <line class="err" x1="650.8" y1="178.0" x2="656.7" y2="178.0"/>
+  <circle class="acc" cx="653.8" cy="178.0" r="5.5"/>
+  <text class="s num" x="664.7" y="182.0">2.482</text>
+  <line class="err" x1="614.8" y1="218.0" x2="631.6" y2="218.0"/>
+  <circle class="ref" cx="623.2" cy="218.0" r="5.5"/>
+  <text class="s num" x="639.6" y="222.0">2.420</text>
+  <line class="err" x1="707.1" y1="258.0" x2="734.7" y2="258.0"/>
+  <circle class="ref" cx="720.9" cy="258.0" r="5.5"/>
+  <text class="s num" x="742.7" y="262.0">2.618</text>
+  <text x="20" y="102.5">4.3.0 defaults</text>
+  <text x="20" y="142.5">Rectangular surrogate</text>
+  <text x="20" y="182.5">Rectangular + spread decays</text>
+  <text x="20" y="222.5">Same block, spikes → SiLU</text>
+  <text x="20" y="262.5">Transformer, same size</text>
+</svg>
