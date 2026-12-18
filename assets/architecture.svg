@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 380" width="880" height="380" role="img" aria-label="NeuraTensor architecture: tokens, embedding, N fused spike blocks, RMSNorm, tied LM head. Each block: RMSNorm, Linear, LIF spikes, selective SSM, SiLU gate, Linear, residual add.">
+  <title>NeuraTensor architecture</title>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #1f2328; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .t { font-size: 13px; }
+    .s { font-size: 11.5px; fill: #59636e; }
+    .h { font-size: 11px; font-weight: 600; letter-spacing: .06em; fill: #59636e; }
+    .box { fill: #f6f8fa; stroke: #d0d7de; stroke-width: 1; }
+    .panel { fill: none; stroke: #d0d7de; stroke-width: 1; }
+    .acc { fill: #B1E225; stroke: #8db318; stroke-width: 1; }
+    .acc-o { fill: #f6f8fa; stroke: #8db318; stroke-width: 1.5; }
+    .ln { stroke: #8c959f; stroke-width: 1.25; fill: none; }
+    .dash { stroke: #d0d7de; stroke-width: 1; stroke-dasharray: 3 4; fill: none; }
+    .ar { fill: #8c959f; }
+    .on { fill: #1f2328; }
+    @media (prefers-color-scheme: dark) {
+      text { fill: #e6edf3; }
+      .s, .h { fill: #9198a1; }
+      .box { fill: #151b23; stroke: #3d444d; }
+      .panel { stroke: #3d444d; }
+      .acc { fill: #B1E225; stroke: #B1E225; }
+      .acc-o { fill: #151b23; stroke: #B1E225; }
+      .ln { stroke: #656c76; }
+      .dash { stroke: #3d444d; }
+      .ar { fill: #656c76; }
+      .on { fill: #0d1117; }
+    }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+      <path class="ar" d="M0 0 L8 4 L0 8 z"/>
+    </marker>
+  </defs>
+
+  <!-- Model -->
+  <text class="h" x="20" y="22">MODEL</text>
+  <g>
+    <text class="t mono" x="20" y="63">tokens</text>
+    <line class="ln" x1="72" y1="59" x2="104" y2="59" marker-end="url(#a)"/>
+    <rect class="box" x="108" y="40" width="110" height="38" rx="6"/>
+    <text class="t" x="163" y="63" text-anchor="middle">Embedding</text>
+    <line class="ln" x1="218" y1="59" x2="250" y2="59" marker-end="url(#a)"/>
+    <rect class="acc-o" x="254" y="40" width="200" height="38" rx="6"/>
+    <text class="t" x="354" y="63" text-anchor="middle">N × FusedSpikeBlock</text>
+    <line class="ln" x1="454" y1="59" x2="486" y2="59" marker-end="url(#a)"/>
+    <rect class="box" x="490" y="40" width="100" height="38" rx="6"/>
+    <text class="t" x="540" y="63" text-anchor="middle">RMSNorm</text>
+    <line class="ln" x1="590" y1="59" x2="622" y2="59" marker-end="url(#a)"/>
+    <rect class="box" x="626" y="40" width="130" height="38" rx="6"/>
+    <text class="t" x="691" y="63" text-anchor="middle">LM head (tied)</text>
+    <line class="ln" x1="756" y1="59" x2="788" y2="59" marker-end="url(#a)"/>
+    <text class="t mono" x="794" y="63">logits</text>
+  </g>
+
+  <!-- zoom guides -->
+  <path class="dash" d="M254 78 L20 118"/>
+  <path class="dash" d="M454 78 L860 118"/>
+
+  <!-- Block panel -->
+  <rect class="panel" x="20" y="118" width="840" height="242" rx="10"/>
+  <text class="h" x="40" y="146">FUSEDSPIKEBLOCK</text>
+
+  <!-- residual -->
+  <path class="ln" d="M62 230 L62 176 L800 176 L800 214" marker-end="url(#a)"/>
+  <text class="s" x="430" y="170" text-anchor="middle">residual</text>
+
+  <!-- main path y=232 -->
+  <text class="t mono" x="40" y="236">x</text>
+  <line class="ln" x1="52" y1="232" x2="84" y2="232" marker-end="url(#a)"/>
+  <rect class="box" x="88" y="213" width="88" height="38" rx="6"/>
+  <text class="t" x="132" y="236" text-anchor="middle">RMSNorm</text>
+  <line class="ln" x1="176" y1="232" x2="200" y2="232" marker-end="url(#a)"/>
+  <rect class="box" x="204" y="213" width="72" height="38" rx="6"/>
+  <text class="t" x="240" y="236" text-anchor="middle">Linear</text>
+  <line class="ln" x1="276" y1="232" x2="300" y2="232" marker-end="url(#a)"/>
+
+  <rect class="acc" x="304" y="213" width="112" height="38" rx="6"/>
+  <text class="t on" x="360" y="236" text-anchor="middle">LIF spikes</text>
+  <line class="ln" x1="416" y1="232" x2="440" y2="232" marker-end="url(#a)"/>
+  <rect class="box" x="444" y="213" width="120" height="38" rx="6"/>
+  <text class="t" x="504" y="236" text-anchor="middle">Selective SSM</text>
+  <line class="ln" x1="564" y1="232" x2="590" y2="232" marker-end="url(#a)"/>
+
+  <circle class="box" cx="606" cy="232" r="14"/>
+  <text class="t" x="606" y="237" text-anchor="middle">×</text>
+  <line class="ln" x1="620" y1="232" x2="644" y2="232" marker-end="url(#a)"/>
+  <rect class="box" x="648" y="213" width="72" height="38" rx="6"/>
+  <text class="t" x="684" y="236" text-anchor="middle">Linear</text>
+  <line class="ln" x1="720" y1="232" x2="782" y2="232" marker-end="url(#a)"/>
+  <circle class="box" cx="800" cy="232" r="14"/>
+  <text class="t" x="800" y="237" text-anchor="middle">+</text>
+  <line class="ln" x1="814" y1="232" x2="846" y2="232" marker-end="url(#a)"/>
+
+  <!-- gate -->
+  <path class="ln" d="M240 251 L240 292 L534 292"/>
+  <rect class="box" x="538" y="276" width="60" height="32" rx="6"/>
+  <text class="t" x="568" y="296" text-anchor="middle">SiLU</text>
+  <path class="ln" d="M598 292 L606 292 L606 250" marker-end="url(#a)"/>
+  <text class="s" x="250" y="286">gate</text>
+
+  <!-- notes -->
+  <text class="s" x="304" y="272">V ← βV + I, spike at V ≥ θ, soft reset</text>
+  <text class="s" x="40" y="342">Optional sliding-window attention (RoPE, KV cache bounded by the window) after every <tspan class="mono">attn_every</tspan>-th block.</text>
+</svg>
