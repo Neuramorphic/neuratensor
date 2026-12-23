@@ -1,0 +1,35 @@
+cff-version: 1.2.0
+message: "If you use NeuraTensor in research, please cite the technical report below."
+title: NeuraTensor
+type: software
+version: 4.4.0
+date-released: 2026-12-17
+license: Apache-2.0
+repository-code: "https://github.com/Neuramorphic/neuratensor"
+url: "https://neuramorphic.ai/neuratensor"
+authors:
+  - family-names: Fulle
+    given-names: Peter
+    orcid: "https://orcid.org/0009-0005-9714-3810"
+    affiliation: "Neuramorphic, Inc."
+keywords:
+  - spiking neural networks
+  - state-space models
+  - surrogate gradient
+  - PyTorch
+preferred-citation:
+  type: article
+  title: "NeuraTensor: Binary Spikes as the Input of a Selective State-Space Layer, and the Cost of a Narrow Surrogate Gradient"
+  authors:
+    - family-names: Fulle
+      given-names: Peter
+      orcid: "https://orcid.org/0009-0005-9714-3810"
+      affiliation: "Neuramorphic, Inc."
+  year: 2026
+  month: 12
+  journal: "arXiv preprint"
+  url: "https://arxiv.org/abs/2612.36984"
+  identifiers:
+    - type: other
+      value: "arXiv:2612.36984"
+      description: "arXiv identifier"

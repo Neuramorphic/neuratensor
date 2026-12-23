@@ -4,6 +4,8 @@
 
 Neuromorphic sequence models in pure PyTorch: **leaky integrate-and-fire spiking neurons** feeding a **Mamba-style selective state-space model**, with optional sliding-window attention. Runs wherever PyTorch runs (CPU, CUDA, Apple Silicon), no compiled extensions. Developed at [Neuramorphic](https://neuramorphic.ai).
 
+[![arXiv](https://img.shields.io/badge/arXiv-2612.36984-b31b1b.svg)](https://arxiv.org/abs/2612.36984) Technical report: *NeuraTensor: Binary Spikes as the Input of a Selective State-Space Layer, and the Cost of a Narrow Surrogate Gradient*, [arXiv:2612.36984](https://arxiv.org/abs/2612.36984).
+
 ```bash
 pip install neuratensor
 ```
@@ -126,6 +128,8 @@ Measured on byte-level language modelling with the `pico` shape (414,436 paramet
 
 How to read this: the models are small and trained briefly, the settings were chosen on Tiny Shakespeare (the enwik8 slice was only used to check them), and the same block without spikes is still better on both corpora. It says the 4.3.0 defaults held the spiking layer back; it says nothing about larger models.
 
+The full study (the LSTM and GRU baselines, 84 variants of the neuron layer, streaming checks, and every result file) is in the [technical report](https://arxiv.org/abs/2612.36984).
+
 The defaults are unchanged so that results stay reproducible across versions. Checkpoints trained with these options also load in 4.3.0, because the options only matter during training.
 
 ---
@@ -221,6 +225,26 @@ pytest
 ```
 
 CI runs the suite on Python 3.9-3.12. Releases are published from GitHub Actions via PyPI Trusted Publishing.
+
+## Citation
+
+If you use NeuraTensor in research, please cite the technical report:
+
+```bibtex
+@misc{fulle2026neuratensor,
+  title         = {NeuraTensor: Binary Spikes as the Input of a Selective
+                   State-Space Layer, and the Cost of a Narrow
+                   Surrogate Gradient},
+  author        = {Fulle, Peter},
+  year          = {2026},
+  eprint        = {2612.36984},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.NE},
+  url           = {https://arxiv.org/abs/2612.36984}
+}
+```
+
+GitHub's "Cite this repository" button reads the same entry from [`CITATION.cff`](CITATION.cff).
 
 ## License
 
