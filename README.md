@@ -4,7 +4,7 @@
 
 Neuromorphic sequence models in pure PyTorch: **leaky integrate-and-fire spiking neurons** feeding a **Mamba-style selective state-space model**, with optional sliding-window attention. Runs wherever PyTorch runs (CPU, CUDA, Apple Silicon), no compiled extensions. Developed at [Neuramorphic](https://neuramorphic.ai).
 
-[![arXiv](https://img.shields.io/badge/arXiv-2612.36984-b31b1b.svg)](https://arxiv.org/abs/2612.36984) Technical report: *NeuraTensor: Binary Spikes as the Input of a Selective State-Space Layer, and the Cost of a Narrow Surrogate Gradient*, [arXiv:2612.36984](https://arxiv.org/abs/2612.36984).
+[![arXiv](https://img.shields.io/badge/arXiv-2612.36984-b31b1b.svg)](https://arxiv.org/abs/2612.36984) Technical report: *NeuraTensor: Binary Spikes as the Input of a Selective State-Space Layer, and the Cost of a Narrow Surrogate Gradient*, [arXiv:2612.36984](https://arxiv.org/abs/2612.36984) (DOI [10.48550/arXiv.2612.36984](https://doi.org/10.48550/arXiv.2612.36984)).
 
 ```bash
 pip install neuratensor
@@ -240,6 +240,7 @@ If you use NeuraTensor in research, please cite the technical report:
   eprint        = {2612.36984},
   archivePrefix = {arXiv},
   primaryClass  = {cs.NE},
+  doi           = {10.48550/arXiv.2612.36984},
   url           = {https://arxiv.org/abs/2612.36984}
 }
 ```
