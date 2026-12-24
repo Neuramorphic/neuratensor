@@ -12,7 +12,7 @@ pip install neuratensor
 
 Python 3.9+ and PyTorch 2.1+. Tested on PyTorch 2.8.
 
-> **Status: beta.** This package provides the architecture, training loop, LoRA, serving and serialization. It does **not** ship pretrained weights: `from_preset` gives a randomly initialised model to train or benchmark. See [What this is not](#what-this-is-not).
+> **Status: beta.** This package provides the architecture, training loop, LoRA, serving and serialization. The package itself ships no weights: `from_preset` gives a randomly initialised model to train or benchmark. One small trained checkpoint is on the Hugging Face Hub, see [Pretrained checkpoint](#pretrained-checkpoint). See also [What this is not](#what-this-is-not).
 
 ---
 
@@ -46,6 +46,22 @@ engine = InferenceEngine.from_pretrained("my-model")
 out = engine.generate(prompt_ids, max_new_tokens=128, temperature=0.8, top_k=50, seed=0)
 for token in engine.stream(prompt_ids, max_new_tokens=128):   # [B, 1] per step
     ...
+```
+
+### Pretrained checkpoint
+
+[`Neuramorphic/neuratensor-pico`](https://huggingface.co/Neuramorphic/neuratensor-pico) is a 414,436-parameter byte-level model trained on Tiny Shakespeare with the recipe of the [technical report](https://arxiv.org/abs/2612.36984) (Apache-2.0). It is a small research model, not a general-purpose language model; its training details and scores are on the model card.
+
+```python
+# pip install "neuratensor[hub]"
+import torch
+from neuratensor import NeuraTensorModel, InferenceEngine
+
+model = NeuraTensorModel.from_pretrained("Neuramorphic/neuratensor-pico")
+engine = InferenceEngine(model)
+prompt = torch.tensor([list("ROMEO:".encode("utf-8"))])
+out = engine.generate(prompt, max_new_tokens=200, temperature=0.8, top_k=50, seed=0)
+print(bytes(out[0].tolist()).decode("utf-8", errors="replace"))
 ```
 
 ---
@@ -213,7 +229,7 @@ Source: [`neuratensor/telemetry.py`](neuratensor/telemetry.py).
 
 ## What this is not
 
-* Not a pretrained language model: no weights are distributed, and `from_pretrained` only loads what you point it at.
+* Not a general-purpose language model. The only published weights are the small research checkpoint above ([`Neuramorphic/neuratensor-pico`](https://huggingface.co/Neuramorphic/neuratensor-pico)); otherwise `from_pretrained` only loads what you point it at.
 * No general claim of accuracy parity with Transformers or Mamba. The only comparison is the small byte-level study under [Training the spiking layer](#training-the-spiking-layer), and a check in the test suite that the SSM can learn a long-range copy task (the v4.0.4 build could not).
 * No energy-efficiency or hardware-speedup claims.
 
